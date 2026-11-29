@@ -67,6 +67,14 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --ignore-scripts --prefix frontend
 
+      # The backend image's entrypoint refuses to start without /app/config.toml
+      # (see backend/docker/entrypoint.sh), and `bike_counter tiles` is run
+      # through that image. The tiles subcommand needs only `[maps]`, so the
+      # example config is enough; config.toml is git-ignored, and the e2e script
+      # backs it up and restores it while it runs with its own temporary config.
+      - name: Provide the config.toml the container entrypoint requires
+        run: cp config.toml.example config.toml
+
       - name: Restore the basemap archive (tiles/map.pmtiles)
         id: tiles-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -86,6 +94,12 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
+
+      # `--with-deps` installs the shared libraries Chromium needs on the runner;
+      # the e2e script's own `playwright install chromium` is then a no-op. The
+      # runners do have sudo, so this is the supported CI form.
+      - name: Install Chromium and its system dependencies
+        run: npm exec --prefix frontend -- playwright install --with-deps chromium
 
       - name: Run the Playwright e2e suite
         run: make test-playwright

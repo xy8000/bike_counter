@@ -80,6 +80,33 @@ This is the gate doing its job, not a workaround: the fix is a patch-level
 lockfile bump, and the alternative — an ignore list — is precisely what
 `scripts/audit.sh` documents that it refuses to have.
 
+## First CI run of `e2e.yml` failed — and why
+
+The first run of the new workflow on this PR failed in 18 s at
+*Build the basemap archive (cache miss)*:
+
+```
+ERROR: config.toml not found. Mount one into /app, e.g.
+  -v ./config.toml:/app/config.toml:ro
+make: *** [Makefile:31: tiles] Error 1
+```
+
+`make tiles` runs `bike_counter tiles` through the backend image, and
+`backend/docker/entrypoint.sh` refuses to start without `/app/config.toml`. Only
+`config.toml.example` is committed (`config.toml` is git-ignored), so the job has
+to provide one. The `tiles` subcommand needs no database, only `[maps]`, so the
+example config is sufficient.
+
+Two fixes, both verified by re-running the workflow on the same PR:
+
+- a step that copies `config.toml.example` to `config.toml` before the basemap
+  build (the e2e script backs it up and restores it while it runs with its own
+  temporary config);
+- `playwright install --with-deps chromium` in the workflow instead of leaving
+  the browser install to the script, so the shared libraries Chromium needs are
+  present on a bare runner (`--with-deps` needs sudo, which the hosted runners
+  have).
+
 ## Definition of done
 
 - [x] `cargo audit` runs on dependency-affecting PRs, on `main`, and weekly; a failing advisory fails the job
