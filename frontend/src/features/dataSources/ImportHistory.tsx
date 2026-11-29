@@ -1,10 +1,17 @@
 import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { CircleCheck, CircleX, Loader2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatTimestamp } from '../../lib/format'
-import { fetchDataSourceImports, IMPORT_PAGE_SIZE, IMPORT_POLL_INTERVAL_MS } from './api'
+import {
+  fetchDataSourceImports,
+  IMPORT_PAGE_SIZE_OPTIONS,
+  IMPORT_POLL_INTERVAL_MS,
+  parsePageParam,
+  parsePageSizeParam,
+} from './api'
 import { RunningDuration, formatSeconds } from './ImportStatus'
 import type { DataSourceImport, DataSourceImports } from './types'
 
@@ -12,27 +19,25 @@ import type { DataSourceImport, DataSourceImports } from './types'
 /// duration (calculated server-side over all finished runs). Each run is one
 /// row: start time, duration, status, warnings, errors, new measurements and
 /// new stations. While any visible run is RUNNING the page is polled so those
-/// counters update live. The newest 50 runs are shown by default; Previous/Next
-/// page through the rest.
+/// counters update live.
+///
+/// The page size and the current page live in the URL (`?page_size=25&page=2`,
+/// issue #62) — the URL is the single source of truth, so every view is
+/// shareable and nothing has to be persisted on the client or the server.
 export function ImportHistory({ dataSourceId }: Readonly<{ dataSourceId: string }>) {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const pageSize = parsePageSizeParam(searchParams.get('page_size'))
+  const page = parsePageParam(searchParams.get('page'))
+  const offset = (page - 1) * pageSize
+
   const [imports, setImports] = useState<DataSourceImports | null>(null)
   const [error, setError] = useState(false)
-  const [offset, setOffset] = useState(0)
-
-  // Restart at the first page when the data source changes without remounting.
-  // Adjusting the state during render avoids a fetch with the previous source's
-  // offset, which would otherwise show the wrong page for a moment.
-  const [pageSourceId, setPageSourceId] = useState(dataSourceId)
-  if (pageSourceId !== dataSourceId) {
-    setPageSourceId(dataSourceId)
-    setOffset(0)
-  }
 
   useEffect(() => {
     let cancelled = false
     setImports(null)
     setError(false)
-    fetchDataSourceImports(dataSourceId, offset, IMPORT_PAGE_SIZE)
+    fetchDataSourceImports(dataSourceId, offset, pageSize)
       .then((data) => {
         if (!cancelled) setImports(data)
       })
@@ -42,7 +47,7 @@ export function ImportHistory({ dataSourceId }: Readonly<{ dataSourceId: string 
     return () => {
       cancelled = true
     }
-  }, [dataSourceId, offset])
+  }, [dataSourceId, offset, pageSize])
 
   // Keep the live counters fresh while a run is running. The initial load and
   // explicit paging keep their skeleton/error handling; a failed background
@@ -52,7 +57,7 @@ export function ImportHistory({ dataSourceId }: Readonly<{ dataSourceId: string 
     if (!anyRunning) return
     let cancelled = false
     const interval = window.setInterval(() => {
-      fetchDataSourceImports(dataSourceId, offset, IMPORT_PAGE_SIZE)
+      fetchDataSourceImports(dataSourceId, offset, pageSize)
         .then((data) => {
           if (!cancelled) setImports(data)
         })
@@ -64,20 +69,68 @@ export function ImportHistory({ dataSourceId }: Readonly<{ dataSourceId: string 
       cancelled = true
       window.clearInterval(interval)
     }
-  }, [anyRunning, dataSourceId, offset])
+  }, [anyRunning, dataSourceId, offset, pageSize])
+
+  // A shared link can outlive the rows it points at (jobs are pruned): when the
+  // requested page is past the end, fall back to the last page that exists
+  // instead of showing an empty table.
+  useEffect(() => {
+    if (!imports || imports.total === 0 || imports.items.length > 0) return
+    const lastPage = Math.max(1, Math.ceil(imports.total / pageSize))
+    if (page <= lastPage) return
+    const params = new URLSearchParams(searchParams)
+    if (lastPage <= 1) params.delete('page')
+    else params.set('page', String(lastPage))
+    setSearchParams(params, { replace: true })
+  }, [imports, page, pageSize, searchParams, setSearchParams])
+
+  // A new page size starts at the first page; replace (not push) so the browser
+  // history does not fill up with every size the user tried.
+  const changePageSize = (next: number) => {
+    const params = new URLSearchParams(searchParams)
+    params.set('page_size', String(next))
+    params.delete('page')
+    setSearchParams(params, { replace: true })
+  }
+
+  // Paging pushes a history entry, so back/forward walk the pages like any other
+  // navigation.
+  const changePage = (next: number) => {
+    const params = new URLSearchParams(searchParams)
+    if (next <= 1) params.delete('page')
+    else params.set('page', String(next))
+    setSearchParams(params)
+  }
 
   return (
     <section aria-label="Import history">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-lg font-semibold">Import jobs</h2>
-        {imports?.average_duration_seconds != null && (
-          <p className="text-sm text-muted-foreground">
-            Average import duration:{' '}
-            <span className="font-medium text-foreground">
-              {formatSeconds(imports.average_duration_seconds)}
-            </span>
-          </p>
-        )}
+        <div className="flex flex-wrap items-baseline gap-4">
+          {imports?.average_duration_seconds != null && (
+            <p className="text-sm text-muted-foreground">
+              Average import duration:{' '}
+              <span className="font-medium text-foreground">
+                {formatSeconds(imports.average_duration_seconds)}
+              </span>
+            </p>
+          )}
+          <label className="flex items-center gap-2 text-sm text-muted-foreground">
+            Rows per page
+            <select
+              aria-label="Rows per page"
+              className="rounded-md border bg-background px-2 py-1 text-sm text-foreground"
+              value={String(pageSize)}
+              onChange={(event) => changePageSize(Number(event.target.value))}
+            >
+              {pageSizeOptions(pageSize).map((size) => (
+                <option key={size} value={size}>
+                  {size}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
       </div>
 
       {!error && imports === null && (
@@ -116,22 +169,34 @@ export function ImportHistory({ dataSourceId }: Readonly<{ dataSourceId: string 
               </tbody>
             </table>
           </div>
-          <ImportPagination imports={imports} onOffsetChange={setOffset} />
+          <ImportPagination imports={imports} page={page} onPageChange={changePage} />
         </>
       )}
     </section>
   )
 }
 
+/// The select options: the presets, plus the current value when a hand-edited
+/// URL asks for a size that is not one of them (so the control still reflects
+/// what is being shown rather than silently jumping to a preset).
+function pageSizeOptions(pageSize: number): number[] {
+  if (IMPORT_PAGE_SIZE_OPTIONS.includes(pageSize)) return [...IMPORT_PAGE_SIZE_OPTIONS]
+  return [...IMPORT_PAGE_SIZE_OPTIONS, pageSize].sort((left, right) => left - right)
+}
+
 /// The Previous/Next footer of the import-run history.
 function ImportPagination({
   imports,
-  onOffsetChange,
-}: Readonly<{ imports: DataSourceImports; onOffsetChange: (offset: number) => void }>) {
+  page,
+  onPageChange,
+}: Readonly<{
+  imports: DataSourceImports
+  page: number
+  onPageChange: (page: number) => void
+}>) {
   const pageSize = Math.max(1, imports.limit)
   const start = imports.offset + 1
   const end = imports.offset + imports.items.length
-  const page = Math.floor(imports.offset / pageSize) + 1
   const pageCount = Math.max(1, Math.ceil(imports.total / pageSize))
 
   return (
@@ -150,8 +215,8 @@ function ImportPagination({
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => onOffsetChange(Math.max(0, imports.offset - pageSize))}
-          disabled={imports.offset === 0}
+          onClick={() => onPageChange(page - 1)}
+          disabled={page <= 1}
         >
           Previous
         </Button>
@@ -159,7 +224,7 @@ function ImportPagination({
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => onOffsetChange(imports.offset + pageSize)}
+          onClick={() => onPageChange(page + 1)}
           disabled={end >= imports.total}
         >
           Next

@@ -13,8 +13,37 @@ export async function fetchDataSourceDetail(id: string): Promise<DataSourceDetai
   return getJson<DataSourceDetail>(`/api/bff/data-sources/${safePathSegment(id)}`)
 }
 
-/// Default page size of the import-run history (issue #48: the last 50 jobs).
-export const IMPORT_PAGE_SIZE = 50
+/// Default page size of the import-run history. The API keeps its own default of
+/// 50 (`DEFAULT_IMPORT_PAGE_LIMIT`); the UI starts smaller and always sends an
+/// explicit `limit` (issue #62).
+export const IMPORT_PAGE_SIZE = 10
+
+/// The page-size presets offered in the UI (issue #62).
+export const IMPORT_PAGE_SIZE_OPTIONS: readonly number[] = [10, 25, 50, 100]
+
+/// The bounds the API enforces (`limit.clamp(1, 500)`). The UI clamps to the same
+/// range so a hand-edited URL cannot request a size the server would silently
+/// change underneath the user.
+export const IMPORT_PAGE_SIZE_MIN = 1
+export const IMPORT_PAGE_SIZE_MAX = 500
+
+/// Parses the `page_size` query parameter: absent or not a positive integer falls
+/// back to `IMPORT_PAGE_SIZE`, everything else is clamped to the API bounds.
+export function parsePageSizeParam(raw: string | null): number {
+  if (raw === null || !/^\d+$/.test(raw.trim())) return IMPORT_PAGE_SIZE
+  const parsed = Number.parseInt(raw, 10)
+  if (!Number.isSafeInteger(parsed) || parsed < IMPORT_PAGE_SIZE_MIN) return IMPORT_PAGE_SIZE
+  return Math.min(IMPORT_PAGE_SIZE_MAX, parsed)
+}
+
+/// Parses the 1-based `page` query parameter: absent, non-numeric or below 1
+/// starts at the first page.
+export function parsePageParam(raw: string | null): number {
+  if (raw === null || !/^\d+$/.test(raw.trim())) return 1
+  const parsed = Number.parseInt(raw, 10)
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return 1
+  return parsed
+}
 
 /// How often a running import is polled for its live status and counters.
 export const IMPORT_POLL_INTERVAL_MS = 5000
