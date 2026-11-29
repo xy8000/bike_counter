@@ -1,6 +1,16 @@
 import { ok } from '@/test-utils/http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchDataSourceDetail, fetchDataSourceImports, fetchDataSources } from './api'
+import {
+  fetchDataSourceDetail,
+  fetchDataSourceImports,
+  fetchDataSources,
+  IMPORT_PAGE_SIZE,
+  IMPORT_PAGE_SIZE_MAX,
+  IMPORT_PAGE_SIZE_MIN,
+  IMPORT_PAGE_SIZE_OPTIONS,
+  parsePageParam,
+  parsePageSizeParam,
+} from './api'
 import type { DataSourceDetail, DataSourceImports, DataSourceSummary } from './types'
 
 const SUMMARY: DataSourceSummary = {
@@ -88,12 +98,12 @@ describe('dataSources api', () => {
   })
 
   describe('fetchDataSourceImports', () => {
-    it('fetches the first import-run page with the default 0/50 window', async () => {
+    it('fetches the first import-run page with the default 0/10 window', async () => {
       const payload: DataSourceImports = {
         items: [],
         total: 0,
         offset: 0,
-        limit: 50,
+        limit: 10,
         average_duration_seconds: 60,
       }
       const fetchMock = vi.fn().mockResolvedValue(ok(payload))
@@ -101,7 +111,7 @@ describe('dataSources api', () => {
 
       const imports = await fetchDataSourceImports('ms')
 
-      expect(fetchMock).toHaveBeenCalledWith('/api/bff/data-sources/ms/imports?offset=0&limit=50')
+      expect(fetchMock).toHaveBeenCalledWith('/api/bff/data-sources/ms/imports?offset=0&limit=10')
       expect(imports).toEqual(payload)
     })
 
@@ -125,8 +135,54 @@ describe('dataSources api', () => {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('nope', { status: 500 })))
 
       await expect(fetchDataSourceImports('ms')).rejects.toThrow(
-        '/api/bff/data-sources/ms/imports?offset=0&limit=50 responded with 500',
+        '/api/bff/data-sources/ms/imports?offset=0&limit=10 responded with 500',
       )
+    })
+  })
+
+  describe('parsePageSizeParam', () => {
+    it('defaults to 10 when the parameter is absent', () => {
+      expect(parsePageSizeParam(null)).toBe(IMPORT_PAGE_SIZE)
+      expect(IMPORT_PAGE_SIZE).toBe(10)
+    })
+
+    it('accepts every preset', () => {
+      for (const size of IMPORT_PAGE_SIZE_OPTIONS) {
+        expect(parsePageSizeParam(String(size))).toBe(size)
+      }
+    })
+
+    it('accepts a size that is not a preset', () => {
+      expect(parsePageSizeParam('7')).toBe(7)
+      expect(parsePageSizeParam(' 42 ')).toBe(42)
+    })
+
+    it('falls back to the default for garbage instead of throwing', () => {
+      for (const raw of ['', 'abc', '12abc', '-5', '0', '1.5', 'NaN']) {
+        expect(parsePageSizeParam(raw)).toBe(IMPORT_PAGE_SIZE)
+      }
+    })
+
+    it('clamps to the API bounds', () => {
+      expect(parsePageSizeParam('9999')).toBe(IMPORT_PAGE_SIZE_MAX)
+      expect(parsePageSizeParam('501')).toBe(IMPORT_PAGE_SIZE_MAX)
+      expect(parsePageSizeParam('1')).toBe(IMPORT_PAGE_SIZE_MIN)
+    })
+  })
+
+  describe('parsePageParam', () => {
+    it('defaults to the first page', () => {
+      expect(parsePageParam(null)).toBe(1)
+      expect(parsePageParam('')).toBe(1)
+      expect(parsePageParam('0')).toBe(1)
+      expect(parsePageParam('-3')).toBe(1)
+      expect(parsePageParam('two')).toBe(1)
+    })
+
+    it('reads a 1-based page number', () => {
+      expect(parsePageParam('1')).toBe(1)
+      expect(parsePageParam('6')).toBe(6)
+      expect(parsePageParam(' 12 ')).toBe(12)
     })
   })
 })
