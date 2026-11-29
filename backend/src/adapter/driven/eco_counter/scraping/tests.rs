@@ -453,6 +453,126 @@ fn parsing_rejects_payload_without_expected_field() {
     assert!(parse_daily_series(r#"1c:{"page":{}}"#, &Berlin).is_err());
 }
 
+// -- standalone series record (issue #58) -------------------------------------
+
+/// One daily point as the dashboard emits it.
+fn daily_point(day: &str, counts: i64) -> Value {
+    json!({ "timestamp": day, "traffic": { "counts": counts } })
+}
+
+#[test]
+fn parses_standalone_series_array_without_chart_data() {
+    // Live shape since the series left `chartData`: one bare array per Flight
+    // record, no wrapper field name. Hessen order — the `bike` summary (a
+    // `value`, no `data`) comes *before* the series.
+    let payload = [
+        r#"1d:{"granularity":"P1D","year":2026}"#.to_string(),
+        r#"4c:[{"travelMode":"bike","value":923916}]"#.to_string(),
+        format!(
+            "4d:{}",
+            json!([{ "travelMode": "bike", "data": [
+                daily_point("2026-01-01T00:00:00+01:00", 14),
+                daily_point("2026-01-02T00:00:00+01:00", 22),
+                daily_point("2026-01-03T00:00:00+01:00", 0)
+            ] }])
+        ),
+        format!(
+            "4f:{}",
+            json!([{ "data": [daily_point("2026-01-01T00:00:00+01:00", 999)] }])
+        ),
+    ]
+    .join("\n");
+
+    let values = parse_daily_series(&payload, &Berlin).unwrap();
+    assert_eq!(
+        values.iter().map(|value| value.value).collect::<Vec<_>>(),
+        vec![14, 22, 0],
+        "the populated bike series must win over the summary record"
+    );
+    // Still anchored at true local midnight like the `chartData` path.
+    assert_eq!(
+        values[0].timestamp,
+        berlin_midnight(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())
+    );
+}
+
+#[test]
+fn standalone_series_prefers_bike_over_overall_and_direction_records() {
+    // Düsseldorf order: the direction-blind overall total (`4f`) and the
+    // in/out split (`4e`) come *before* the bike series (`4d`), so a "first
+    // array carrying data" rule would import the wrong series.
+    let payload = [
+        r#"4c:[{"travelMode":"bike","value":326}]"#.to_string(),
+        format!(
+            "4f:{}",
+            json!([{ "data": [daily_point("2026-05-01T00:00:00+02:00", 500)] }])
+        ),
+        format!(
+            "4e:{}",
+            json!([
+                { "direction": "in", "directionName": "Richtung A",
+                  "data": [daily_point("2026-05-01T00:00:00+02:00", 300)] },
+                { "direction": "out", "directionName": "Richtung B",
+                  "data": [daily_point("2026-05-01T00:00:00+02:00", 200)] }
+            ])
+        ),
+        format!(
+            "4d:{}",
+            json!([{ "travelMode": "bike",
+                     "data": [daily_point("2026-05-01T00:00:00+02:00", 7)] }])
+        ),
+    ]
+    .join("\n");
+
+    let values = parse_daily_series(&payload, &Berlin).unwrap();
+    assert_eq!(values.len(), 1);
+    assert_eq!(
+        values[0].value, 7,
+        "the bike series must win over the overall total and the direction split"
+    );
+}
+
+#[test]
+fn standalone_series_falls_back_to_the_overall_total() {
+    // A site that serves no bike series still has the overall total; it ranks
+    // below `bike` but above the direction split.
+    let payload = format!(
+        "4f:{}",
+        json!([{ "data": [daily_point("2026-06-01T00:00:00+02:00", 42)] }])
+    );
+
+    let values = parse_daily_series(&payload, &Berlin).unwrap();
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0].value, 42);
+}
+
+#[test]
+fn standalone_series_with_empty_data_array_is_valid_but_empty() {
+    // A site with no counts for the year still ships a series record with an
+    // empty `data` array: that is a valid empty year, not a parse failure.
+    let payload = [
+        r#"4c:[{"travelMode":"bike","value":0}]"#.to_string(),
+        r#"4d:[{"travelMode":"bike","data":[]}]"#.to_string(),
+    ]
+    .join("\n");
+    assert!(parse_daily_series(&payload, &Berlin).unwrap().is_empty());
+}
+
+#[test]
+fn summary_record_alone_is_not_a_series() {
+    // The bare summary (`value`, no `data`) is not a series: with no series
+    // record at all the payload is rejected instead of yielding a spurious
+    // zero.
+    let payload = r#"4c:[{"travelMode":"bike","value":923916}]"#.to_string();
+    assert!(parse_daily_series(&payload, &Berlin).is_err());
+}
+
+#[test]
+fn standalone_series_rejects_payload_with_no_series_array() {
+    let payload = "1c:{\"page\":{}}\n4a:{\"site\":{\"id\":\"1\"}}".to_string();
+    assert!(parse_daily_series(&payload, &Berlin).is_err());
+}
+
 // -- fetcher ----------------------------------------------------------------
 
 /// Serves exactly one HTTP response on an ephemeral loopback port and returns

@@ -10,8 +10,10 @@
 //!   the response contains every station of the tenant.
 //! - `GET {root}/site/{id}?granularity=P1D&year={year}` returns the HTML detail
 //!   document whose inlined Flight stream embeds the **daily series** of one
-//!   site under a `"chartData":[...]` array (`travelMode` `bike`, one point per
-//!   calendar day with `timestamp` at local midnight and `traffic.counts`).
+//!   site as a standalone record holding a bare array
+//!   (`4d:[{"travelMode":"bike","data":[…]}]`; formerly the `"chartData"` field,
+//!   both shapes accepted) — one point per calendar day with `timestamp` at
+//!   local midnight and `traffic.counts`.
 //!
 //! The requests must **not** carry `RSC: 1`: the reworked dashboards 307-redirect
 //! such requests to a tenant-prefixed route that answers 404. The same Flight
