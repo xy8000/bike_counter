@@ -1,7 +1,7 @@
 # 181 - Release v0.0.12 to GitHub and Docker Hub
 
-Status: in progress — version strings bumped on `release/v0.0.12-release-prep`;
-awaiting the prep merge and the annotated `v0.0.12` tag.
+Status: released — v0.0.12 merged as `7be8692`, tag pushed, images and GitHub
+release published 2026-11-29T19:48:32Z.
 
 ## Problem
 
@@ -93,8 +93,25 @@ No configuration change and no schema migration.
 - From the merged `main`: `git tag -a v0.0.12 <merged commit> -m "Bike-Counter
   0.0.12"` and `git push origin v0.0.12`, which triggers `release.yml` to build
   both multi-arch images, push `0.0.12` + `latest` to Docker Hub and create the
-  GitHub release. The tag push is **not** done as part of this prep — it is the
-  publish step and needs the operator's go-ahead.
+  GitHub release. The tag push is the publish step and was only done on the
+  operator's explicit instruction.
+
+## Result
+
+- Prep PR #65 squashed into `main` as **`7be8692`** (verified commit); CI for that
+  SHA green.
+- Annotated, GPG-signed tag object **`aef61e5`** -> commit `7be8692`, pushed
+  (`git tag -v` good signature).
+- `release.yml` run **46291087219** completed **success** in ~2h06m: audit gate
+  -> both image jobs -> GitHub release, published `2026-11-29T19:48:32Z`
+  (https://github.com/xy8000/bike_counter/releases/tag/v0.0.12, auto-generated
+  changelog, no binary assets — same shape as v0.0.11).
+- Docker Hub, both repos `amd64` + `arm64`:
+  - `backend:0.0.12` = `backend:latest` = `sha256:0aacabca28d6d6572a847be5c00f8df58a6e4dc0c16a38c9fe6f0bd8208a6585`
+  - `frontend:0.0.12` = `frontend:latest` = `sha256:3979bec20bfdc389d7a43bed5695ef6f70956f3620a92b404ff66481dd10a4bf`
+  - image tags carry the cosign keyless signature from the workflow step
+    ("Sign the images with cosign (keyless)" succeeded); the attestation itself
+    was not re-verified here (`cosign` is not installed in this container).
 
 ## Definition of done
 
@@ -104,7 +121,7 @@ No configuration change and no schema migration.
 - [x] plan file added
 - [x] local gates green (fmt, clippy, build, REST tests, audit, tsc, prettier,
       668 unit tests with coverage, actionlint)
-- [ ] prep merged into `main` through a pull request
-- [ ] annotated `v0.0.12` tag pushed from the merged commit
-- [ ] `release.yml` publishes `xy8000/bike-counter-{backend,frontend}:0.0.12` +
+- [x] prep merged into `main` through a pull request (#65 -> `7be8692`)
+- [x] annotated `v0.0.12` tag pushed from the merged commit
+- [x] `release.yml` published `xy8000/bike-counter-{backend,frontend}:0.0.12` +
       `:latest` and the GitHub release
