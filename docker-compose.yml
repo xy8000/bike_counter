@@ -77,7 +77,7 @@ services:
     # Pinned: Garage's config/CLI surface changes between releases. The image is
     # `FROM scratch` (no shell), so the two buckets are created by the backend
     # over the S3 API instead of by a `mc`-style init container.
-    image: dxflrs/garage:v2.4.1
+    image: dxflrs/garage:v2.6.0
     container_name: bike_counter_garage
     restart: unless-stopped
     # --single-node auto-creates the cluster layout (needs replication_factor =

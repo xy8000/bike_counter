@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---------- Build stage ----------
-FROM rust@sha256:7cc1c22d77d9432f7fe012a70e6d3e555af54c2a6832700ed7d553f1769ae89f AS builder
+FROM rust:1-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS builder
 WORKDIR /build
 
 # curl is used by utoipa-swagger-ui to download its UI assets at build time.
@@ -30,7 +30,7 @@ RUN find src migrations assets -type f -exec touch {} + \
     && cargo build --release --locked
 
 # ---------- Runtime stage ----------
-FROM alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 # `curl` is required by the HEALTHCHECK below. The dedicated `app` account
 # (uid/gid 1000) matches the Docker Compose bind mounts: `./tiles` is host-owned
 # by the developer's uid 1000, so the basemap can be written without running the
