@@ -1,0 +1,62 @@
+name: Dependency audit
+
+# Enforces the `cargo audit` half of `make check` (see scripts/audit.sh, and the
+# "Required gates" table in agents.md).
+#
+# Advisory feeds move without commits: a new RustSec advisory against an
+# unchanged transitive crate is invisible until someone edits Cargo.toml or
+# Cargo.lock. That is why this workflow runs on three triggers:
+#   * pull_request touching the dependency set (or this workflow),
+#   * push to the default branch touching the same paths,
+#   * a weekly schedule — the only trigger that can catch a new advisory with no
+#     commit at all.
+#
+# The policy lives in scripts/audit.sh (hard fail on any advisory, no ignore
+# list) and is deliberately not reimplemented here. release.yml runs the same
+# script as a gate before publishing images.
+
+on:
+  pull_request:
+    paths:
+      - "backend/Cargo.toml"
+      - "backend/Cargo.lock"
+      - "scripts/audit.sh"
+      - ".github/workflows/**"
+  push:
+    branches: ["main", "master"]
+    paths:
+      - "backend/Cargo.toml"
+      - "backend/Cargo.lock"
+      - "scripts/audit.sh"
+      - ".github/workflows/**"
+  schedule:
+    # Weekly, Monday 04:00 UTC — reports advisories that appeared without a
+    # commit since the last run.
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-audit:
+    name: cargo audit (RustSec advisories)
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: stable
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375
+        with:
+          tool: cargo-audit
+
+      - name: Run the audit gate (scripts/audit.sh)
+        run: ./scripts/audit.sh

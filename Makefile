@@ -17,6 +17,13 @@
 
 .PHONY: help build tiles tiles-update run down logs fmt frontend-fmt frontend-fmt-check check audit test test-rest test-unit test-unit-coverage test-e2e test-playwright playwright-install test-all coverage coverage-open clean frontend-build
 
+# Optional `uid:gid` to run the tiles container as (e.g. `make tiles
+# TILES_RUN_USER=$(id -u):$(id -g)`). The backend image runs as uid 1000, so with
+# a bind-mounted ./tiles owned by another user the basemap build cannot write
+# there; CI passes the runner's own id instead of loosening the directory's
+# permissions. Empty keeps the image's default user.
+TILES_RUN_USER ?=
+
 help: ## Show available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
@@ -28,11 +35,11 @@ build: ## Build the backend (debug)
 	$(NICE) cargo build --manifest-path backend/Cargo.toml --quiet
 
 tiles: ## Build tiles/map.pmtiles (worldwide backdrop + Germany detail) via the backend's `tiles` subcommand (reuses go-pmtiles)
-	docker compose run --rm --no-deps backend tiles
+	docker compose run --rm --no-deps $(if $(TILES_RUN_USER),--user $(TILES_RUN_USER),) backend tiles
 
 tiles-update: ## Rebuild tiles/map.pmtiles from a fresh extract (drops the cached file, re-runs the tiles build)
 	rm -f tiles/map.pmtiles
-	docker compose run --rm --no-deps backend tiles
+	docker compose run --rm --no-deps $(if $(TILES_RUN_USER),--user $(TILES_RUN_USER),) backend tiles
 
 run: ## Boot the full docker-compose stack (PostgreSQL + backend + frontend) in the foreground
 	docker compose up --build

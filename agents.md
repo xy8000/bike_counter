@@ -50,13 +50,36 @@ The backend logs through the [`tracing`](https://docs.rs/tracing) stack — **no
 
 ## Required gates (run before finishing any change)
 
-| Command | Purpose |
-|---|---|
-| `make check` | `cargo fmt --check` + `cargo clippy --all-targets -- -D warnings` + frontend `prettier --check` + `cargo audit` (fails on any advisory; [`scripts/audit.sh`](scripts/audit.sh)) |
-| `make test` | Full test suite (Postgres repository tests spin up a Docker test container) |
-| `make test-rest` | REST endpoint tests only (in-memory mocks, no Docker required) |
-| `make coverage` | **Coverage gates — backend: fails when overall *production* line coverage is below `COVERAGE_THRESHOLD` (default 80%) or the core (`src/core/`) is below `CORE_COVERAGE_THRESHOLD` (default 95%); frontend: fails when whole-`src` Vitest line coverage drops below 80 % (see [`frontend/vitest.config.ts`](frontend/vitest.config.ts)); both mirrored by the mandated Codecov project status in [`codecov.yml`](codecov.yml)** |
-| `make test-playwright` | **Frontend browser e2e — Playwright against the real Docker Compose stack seeded from a committed SQL fixture (all seven data sources; scheduled jobs disabled via config, no provider import — see [Frontend e2e](#frontend-e2e-playwright) below)** |
+| Command | Purpose | Where CI enforces it |
+|---|---|---|
+| `make check` | `cargo fmt --check` + `cargo clippy --all-targets -- -D warnings` + frontend `prettier --check` + `cargo audit` (fails on any advisory; [`scripts/audit.sh`](scripts/audit.sh)) | split: fmt + clippy in [`ci.yml`](.github/workflows/ci.yml) (backend job), Prettier in `ci.yml` (frontend job), `cargo audit` in [`audit.yml`](.github/workflows/audit.yml) and as the release gate in [`release.yml`](.github/workflows/release.yml) |
+| `make test` | Full test suite (Postgres repository tests spin up a Docker test container) | `ci.yml` backend job — `scripts/coverage.sh` runs the whole instrumented suite |
+| `make test-rest` | REST endpoint tests only (in-memory mocks, no Docker required) | covered by the `ci.yml` backend job (a subset of the suite it runs) |
+| `make coverage` | **Coverage gates — backend: fails when overall *production* line coverage is below `COVERAGE_THRESHOLD` (default 80%) or the core (`src/core/`) is below `CORE_COVERAGE_THRESHOLD` (default 95%); frontend: fails when whole-`src` Vitest line coverage drops below 80 % (see [`frontend/vitest.config.ts`](frontend/vitest.config.ts)); both mirrored by the mandated Codecov project status in [`codecov.yml`](codecov.yml)** | `ci.yml` backend + frontend jobs enforce the same thresholds |
+| `make test-playwright` | **Frontend browser e2e — Playwright against the real Docker Compose stack seeded from a committed SQL fixture (all seven data sources; scheduled jobs disabled via config, no provider import — see [Frontend e2e](#frontend-e2e-playwright) below)** | [`e2e.yml`](.github/workflows/e2e.yml) — nightly on the default branch and on stack-touching PRs; **not a required check yet** |
+
+### CI enforcement
+
+| Trigger | Workflow | Gate |
+|---|---|---|
+| every push to `main`/`master`, every PR | [`ci.yml`](.github/workflows/ci.yml) | fmt, clippy, backend coverage (whole suite), Prettier, frontend unit coverage |
+| dependency-affecting paths (`backend/Cargo.toml`, `backend/Cargo.lock`, `scripts/audit.sh`), push to `main`, **weekly schedule** | [`audit.yml`](.github/workflows/audit.yml) | `cargo audit` |
+| stack-touching paths (`frontend/**`, `backend/**`, `docker-compose.yml`, `frontend/e2e/**`), **nightly on `main`** | [`e2e.yml`](.github/workflows/e2e.yml) | `make test-playwright` |
+| `v*` tag push | [`release.yml`](.github/workflows/release.yml) | `cargo audit` as a hard `needs:` gate before images are built, pushed or signed |
+
+Notes:
+
+- `cargo audit` is path-scoped and weekly as well as PR-triggered on purpose:
+  advisories appear against unchanged dependencies, so a commit-triggered run
+  alone would miss them. The policy (hard fail on any advisory, no ignore list)
+  lives only in [`scripts/audit.sh`](scripts/audit.sh).
+- The Playwright job is intentionally **not** required for merge yet — it needs
+  Docker Compose, Chromium and a cached basemap, and a slow flaky required check
+  gets ignored. Make it required once it has been stable for a few weeks.
+- CI is the backstop, not a substitute: run the gates locally before pushing.
+  `make check` and `make test` are seconds-to-minutes locally and avoid a full CI
+  round-trip for a formatting slip.
+
 
 ### Coverage
 

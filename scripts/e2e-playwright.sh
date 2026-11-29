@@ -14,8 +14,10 @@
 # providers. The backend healthcheck is overridden to /health/live so the boot
 # wait does not depend on the PostgreSQL readiness probe either (readiness is
 # already provider-free: external reachability is informational on
-# /health/providers), and the committed tiles/map.pmtiles archive means no
-# Protomaps download is needed.
+# /health/providers), and a prebuilt tiles/map.pmtiles archive means no Protomaps
+# download is needed. That archive is git-ignored (see tiles/README.md): build it
+# with `make tiles`, which is what .github/workflows/e2e.yml caches — without the
+# file the backend builds the basemap on first boot, which is far slower.
 #
 # NOTE: the e2e is fully isolated from development data. It uses the dedicated
 # `postgres_data_e2e`/`garage_meta_e2e`/`garage_data_e2e` volumes (see
