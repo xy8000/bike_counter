@@ -24,12 +24,22 @@ fully inlined JSON objects:
   + `location`, `attributes` (address street/number/postcode/place) and
   `travelModes`. Only `bike` sites are imported.
 - **Daily data** — `GET {root}/site/{id}?granularity=P1D&year={YYYY}` embeds the
-  site's **daily** series under a `"chartData":[...]` array: one `travelMode`
-  (`bike`) entry whose `data[]` holds one point per calendar day at
-  **local midnight** (see the DST-offset note below):
-  `{"timestamp":"2025-01-01T00:00:00+01:00","traffic":{"counts":18}}`. A year
-  request returns the whole calendar year; the current year runs Jan 1 up to
-  **yesterday** (the incomplete current day is never exposed).
+  site's **daily** series as a **standalone Flight record holding a bare array**
+  (`4d:[{"travelMode":"bike","data":[…]}]`); it used to be the object field
+  `"chartData":[…]`, and both shapes are accepted. The `bike` entry's `data[]`
+  holds one point per calendar day at **local midnight** (see the DST-offset
+  note below): `{"timestamp":"2025-01-01T00:00:00+01:00","traffic":{"counts":18}}`.
+  A year request returns the whole calendar year; the current year runs Jan 1 up
+  to **yesterday** (the incomplete current day is never exposed).
+
+  The same page ships several series for one site, and their record order
+  differs per tenant: the `bike` series, a `bike` summary record that carries a
+  `value` but no `data`, the direction-blind overall total (`4f`) and an
+  `in`/`out` split (`4e`). The parser therefore ranks the candidates instead of
+  taking the first match — `bike` with points wins, the overall total is the
+  fallback, the summary never wins, and the direction split is never imported.
+  (Düsseldorf emits `4f` *before* `4d`; Hessen emits the summary before the
+  series.)
 
 > **Do not send `RSC: 1`.** The 2026-10 rework 307-redirects such requests to a
 > tenant-prefixed route (`/{tenant}?…&_rsc`) that answers **404**. The HTML
@@ -85,7 +95,8 @@ import_days_back = "365"
 - [`rate_limit.rs`](rate_limit.rs:1) — minimum-interval rate limiter.
 - [`client.rs`](client.rs:1) — URL building + rate-limited page fetches.
 - [`parsing.rs`](parsing.rs:1) — HTML Flight-stream unwrapping, record scan,
-  `sites[]` and `chartData[]` parsers.
+  `sites[]` and daily-series parsers (legacy `chartData[]` field and the current
+  standalone series record).
 - [`adapter.rs`](adapter.rs:1) — `EcoCounterWebAdapter` (the `DataProvider`):
   discovery + year paging.
 - [`tests.rs`](tests.rs:1) — unit tests against in-repo RSC fixtures.

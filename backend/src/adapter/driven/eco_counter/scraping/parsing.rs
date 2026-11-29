@@ -7,8 +7,8 @@
 //! form `<id>:<json>` (e.g. `1c:[...,{"sites":[...]}...]`, `1e:[...]`).
 //! Server-component JSX and repeated values are serialised with `"$"` reference
 //! strings (`"$1c:props:…"`), but the data arrays we need — the station list
-//! under `"sites"` and the daily series under `"chartData"` — are fully inlined
-//! JSON objects, so they parse with plain `serde_json`.
+//! under `"sites"` and the daily series — are fully inlined JSON objects, so
+//! they parse with plain `serde_json`.
 //!
 //! The stream was formerly served directly as `text/x-component` in response to
 //! a request carrying the `RSC: 1` header. Since the 2026-10 rework the
@@ -25,10 +25,14 @@
 //! - home payload → one `"sites":[{...}]` array with the tenant's stations
 //!   (`id`, `name`, `location`, `latitude`/`longitude`, `attributes` address,
 //!   `travelModes`, …).
-//! - detail payload → `"chartData":[{"travelMode":"bike","data":[{"timestamp":
-//!   "2025-01-01T00:00:00+01:00","traffic":{"counts":18}}, …]}]`, one point per
-//!   calendar day at **local midnight** (`…T00:00:00±hh:mm`), one `bike` series
-//!   per site (directional sites still expose the site total).
+//! - detail payload → the daily series as a **standalone record holding a bare
+//!   array** (`4d:[{"travelMode":"bike","data":[{"timestamp":"2025-01-01T00:00:00+01:00",
+//!   "traffic":{"counts":18}}, …]}]`), one point per calendar day at **local
+//!   midnight** (`…T00:00:00±hh:mm`). It used to be the object field
+//!   `"chartData":[…]`; both shapes are accepted (see [`chart_entries`]). A site
+//!   ships several series — the `bike` one, a `bike` summary without points, the
+//!   direction-blind overall total and an `in`/`out` split — so the entry is
+//!   chosen by rank, not by position (see [`entry_rank`]).
 //!
 //! The dashboard renders each day's start with the UTC offset in effect for the
 //! date it shows, so on the day the clocks spring forward the *previous*
@@ -354,6 +358,11 @@ fn describe(attributes: &Option<RawAttributes>) -> String {
 struct RawChartEntry {
     #[serde(rename = "travelMode", default)]
     travel_mode: Option<String>,
+    /// Present on the split `in`/`out` series the dashboard also ships. Used
+    /// only to keep those apart from the direction-blind overall total when
+    /// ranking candidates; the adapter imports the `bike` series.
+    #[serde(default)]
+    direction: Option<String>,
     #[serde(default)]
     data: Vec<RawDailyPoint>,
 }
@@ -372,6 +381,137 @@ struct RawTraffic {
     counts: Option<i64>,
 }
 
+/// Candidate daily-series entries of a detail payload.
+///
+/// Two shapes are accepted:
+///
+/// * the legacy object field `{"chartData":[{"travelMode":"bike","data":[…]}]}`,
+///   used by the fixtures and any direct `text/x-component` response;
+/// * the current standalone Flight record holding the bare list
+///   (`4d:[{"travelMode":"bike","data":[…]}]`), which carries no field name at
+///   all.
+///
+/// In the standalone case every record body that is an array of
+/// `data`-carrying objects contributes, so the result does not depend on the
+/// record order (it differs per tenant).
+fn chart_entries(payload: &str) -> Result<Vec<RawChartEntry>, String> {
+    if let Ok(value) = first_field(payload, "chartData") {
+        let items = value
+            .as_array()
+            .ok_or_else(|| "screen scraping: 'chartData' is not an array".to_string())?;
+        return Ok(items.iter().filter_map(parse_chart_entry).collect());
+    }
+
+    let entries = standalone_series_entries(payload);
+    if entries.is_empty() {
+        return Err("screen scraping: neither 'chartData' nor a standalone \
+                    daily-series array found in the RSC payload"
+            .to_string());
+    }
+    Ok(entries)
+}
+
+/// Collects the entries of every standalone series record of a Flight payload.
+fn standalone_series_entries(payload: &str) -> Vec<RawChartEntry> {
+    let stream = flight_stream(payload);
+    let mut entries = Vec::new();
+    for line in stream.lines() {
+        let Some((_id, body)) = line.split_once(':') else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+            continue;
+        };
+        let mut arrays = Vec::new();
+        collect_series_arrays(&value, &mut arrays);
+        for array in arrays {
+            entries.extend(array.iter().filter_map(parse_chart_entry));
+        }
+    }
+    entries
+}
+
+/// Pushes every array of `data`-carrying objects found in `value`.
+fn collect_series_arrays<'a>(
+    value: &'a serde_json::Value,
+    arrays: &mut Vec<&'a Vec<serde_json::Value>>,
+) {
+    match value {
+        serde_json::Value::Array(items) => {
+            if items.iter().any(has_data_array) {
+                arrays.push(items);
+            }
+            for item in items {
+                collect_series_arrays(item, arrays);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for child in map.values() {
+                collect_series_arrays(child, arrays);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn has_data_array(value: &serde_json::Value) -> bool {
+    value.get("data").is_some_and(|data| data.is_array())
+}
+
+fn parse_chart_entry(value: &serde_json::Value) -> Option<RawChartEntry> {
+    serde_json::from_value::<RawChartEntry>(value.clone()).ok()
+}
+
+/// Ranks a series candidate; higher wins.
+///
+/// One site ships several series and their record order differs per tenant
+/// (Düsseldorf emits the overall total *before* the bike series), so "first
+/// match" is not reliable. The bike series with points always wins, the
+/// populated overall total is the fallback, and the summary record — which has
+/// a `value` but no `data` — must never beat a populated series.
+///
+/// * `3` — the requested `bike` series with points;
+/// * `2` — a populated series with neither `travelMode` nor `direction`, i.e.
+///   the overall total;
+/// * `1` — the `bike` summary record (no points);
+/// * `0` — anything else, e.g. the `in`/`out` direction split.
+fn entry_rank(entry: &RawChartEntry) -> u8 {
+    let bike = entry
+        .travel_mode
+        .as_deref()
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("bike"));
+    let populated = !entry.data.is_empty();
+    match (
+        bike,
+        populated,
+        entry.travel_mode.is_none(),
+        entry.direction.is_none(),
+    ) {
+        (true, true, _, _) => 3,
+        (false, true, true, true) => 2,
+        (true, false, _, _) => 1,
+        _ => 0,
+    }
+}
+
+/// Picks the entry to import: the highest-ranked one, the first occurrence
+/// winning a tie.
+///
+/// When no candidate ranks above `0`, a lone series is still accepted (the
+/// historical fallback for a site without a `bike` series); an ambiguous set
+/// yields `None`, which the caller reports as an empty series.
+fn select_series_entry(entries: &[RawChartEntry]) -> Option<&RawChartEntry> {
+    let best_rank = entries.iter().map(entry_rank).max()?;
+    if best_rank == 0 {
+        return if entries.len() == 1 {
+            entries.first()
+        } else {
+            None
+        };
+    }
+    entries.iter().find(|entry| entry_rank(entry) == best_rank)
+}
+
 /// Parses the daily-series RSC payload into one [`DailyValue`] per calendar day.
 ///
 /// The site's series for the requested travel mode is chosen; a site without a
@@ -387,31 +527,10 @@ struct RawTraffic {
 /// contiguous — never 23 h apart — so they stay acceptable to the database's
 /// per-channel daily overlap guard.
 pub fn parse_daily_series(payload: &str, timezone: &Tz) -> Result<Vec<DailyValue>, String> {
-    let chart_data = first_field(payload, "chartData")?
-        .as_array()
-        .ok_or_else(|| "screen scraping: 'chartData' is not an array".to_string())?
-        .clone();
-
-    let entry = chart_data
-        .iter()
-        .filter_map(|value| serde_json::from_value::<RawChartEntry>(value.clone()).ok())
-        .find(|entry| {
-            entry
-                .travel_mode
-                .as_deref()
-                .is_some_and(|mode| mode.eq_ignore_ascii_case("bike"))
-        })
-        .or_else(|| {
-            // No explicit `bike` entry: fall back to a single unnamed series.
-            if chart_data.len() == 1 {
-                serde_json::from_value::<RawChartEntry>(chart_data[0].clone()).ok()
-            } else {
-                None
-            }
-        });
+    let entries = chart_entries(payload)?;
 
     let mut values = Vec::new();
-    if let Some(entry) = entry {
+    if let Some(entry) = select_series_entry(&entries) {
         for point in &entry.data {
             let Some(text) = point.timestamp.as_deref() else {
                 continue;
