@@ -86,14 +86,11 @@ jobs:
 
       - name: Build the basemap archive (cache miss)
         if: steps.tiles-cache.outputs.cache-hit != 'true'
-        run: |
-          # The backend image runs as uid 1000 (backend/Dockerfile) while the
-          # runner user is 1001, so the bind-mounted ./tiles directory has to be
-          # group/other-writable for `bike_counter tiles` to create map.pmtiles
-          # and its .pmtiles-bin directory in there.
-          mkdir -p tiles
-          chmod a+rwX tiles
-          make tiles
+        # The backend image runs as uid 1000 (backend/Dockerfile) while the hosted
+        # runner is uid 1001, so a bind-mounted ./tiles owned by the runner cannot
+        # be written by the container. Build as the runner's own uid instead of
+        # loosening the directory's permissions (see Makefile TILES_RUN_USER).
+        run: make tiles TILES_RUN_USER="$(id -u):$(id -g)"
 
       - name: Restore the Playwright Chromium browser
         id: browsers-cache
@@ -104,9 +101,10 @@ jobs:
 
       # `--with-deps` installs the shared libraries Chromium needs on the runner;
       # the e2e script's own `playwright install chromium` is then a no-op. The
-      # runners do have sudo, so this is the supported CI form.
+      # runners do have sudo, so this is the supported CI form. The binary is
+      # invoked directly (no `npm exec`) so no package can be installed on demand.
       - name: Install Chromium and its system dependencies
-        run: npm exec --prefix frontend -- playwright install --with-deps chromium
+        run: frontend/node_modules/.bin/playwright install --with-deps chromium
 
       - name: Run the Playwright e2e suite
         run: make test-playwright

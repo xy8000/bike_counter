@@ -110,8 +110,19 @@ Two fixes, both verified by re-running the workflow on the same PR:
 The second run got past the config and failed inside the tiles build:
 `failed to create /data/.pmtiles-bin: Permission denied`. The backend image runs
 as **uid 1000** (`backend/Dockerfile`), the hosted runner as uid 1001, so the
-bind-mounted `tiles/` is not writable by the container. The workflow now creates
-the directory and makes it group/other-writable before the build.
+bind-mounted `tiles/` is not writable by the container.
+
+The first attempt at that (`chmod a+rwX tiles`) made the workflow green but the
+SonarCloud quality gate on the PR went red: `githubactions:S2612` (granting write
+access to others) and `githubactions:S6505` (`npm exec` may install packages on
+demand) are both new security findings, and the gate fails on any new security
+rating above 1. The workflow therefore does neither:
+
+- the Makefile gained `TILES_RUN_USER` and the job builds with
+  `make tiles TILES_RUN_USER="$(id -u):$(id -g)"`, so the container writes as the
+  runner's own uid and no permission bit has to be loosened;
+- Chromium is installed through `frontend/node_modules/.bin/playwright` directly
+  instead of `npm exec`.
 
 ## Definition of done
 
