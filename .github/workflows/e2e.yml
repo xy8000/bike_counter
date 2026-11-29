@@ -86,7 +86,14 @@ jobs:
 
       - name: Build the basemap archive (cache miss)
         if: steps.tiles-cache.outputs.cache-hit != 'true'
-        run: make tiles
+        run: |
+          # The backend image runs as uid 1000 (backend/Dockerfile) while the
+          # runner user is 1001, so the bind-mounted ./tiles directory has to be
+          # group/other-writable for `bike_counter tiles` to create map.pmtiles
+          # and its .pmtiles-bin directory in there.
+          mkdir -p tiles
+          chmod a+rwX tiles
+          make tiles
 
       - name: Restore the Playwright Chromium browser
         id: browsers-cache

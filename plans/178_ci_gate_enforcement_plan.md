@@ -107,6 +107,12 @@ Two fixes, both verified by re-running the workflow on the same PR:
   present on a bare runner (`--with-deps` needs sudo, which the hosted runners
   have).
 
+The second run got past the config and failed inside the tiles build:
+`failed to create /data/.pmtiles-bin: Permission denied`. The backend image runs
+as **uid 1000** (`backend/Dockerfile`), the hosted runner as uid 1001, so the
+bind-mounted `tiles/` is not writable by the container. The workflow now creates
+the directory and makes it group/other-writable before the build.
+
 ## Definition of done
 
 - [x] `cargo audit` runs on dependency-affecting PRs, on `main`, and weekly; a failing advisory fails the job
