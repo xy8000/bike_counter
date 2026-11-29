@@ -10,8 +10,13 @@ name: CI
 #     lines by scripts/lcov-production-only.sh so Codecov matches make coverage;
 #   * frontend — Vitest unit tests with v8 coverage over the whole frontend/src
 #     (React components included), enforcing the ≥ 80 % whole-src thresholds in
-#     frontend/vitest.config.ts; the Playwright e2e suite is a separate browser
-#     layer and is not part of this workflow.
+#     frontend/vitest.config.ts.
+#
+# The other two documented gates live in their own workflows because they need
+# path-scoped triggers that this workflow must not have (it has to run on every
+# PR): .github/workflows/audit.yml runs scripts/audit.sh (dependency-affecting
+# changes, main, weekly) and .github/workflows/e2e.yml runs the Playwright e2e
+# suite against the real Compose stack (stack-touching PRs, nightly).
 #
 # Both flags are additionally mandated on Codecov by the per-flag project
 # status in codecov.yml (≥ 80 %), mirroring the local make coverage gate.

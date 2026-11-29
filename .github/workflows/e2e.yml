@@ -1,0 +1,102 @@
+name: E2E (Playwright)
+
+# Runs `make test-playwright` (scripts/e2e-playwright.sh) — the only layer that
+# exercises the real stack (nginx -> BFF -> Postgres, seeded from
+# frontend/e2e/e2e-seed.sql). Vitest mocks the BFF, so a frontend/backend
+# contract drift is invisible to it; this suite is what catches that class of
+# bug.
+#
+# Why not on every PR: the run needs Docker Compose, a Chromium download and a
+# built basemap, plus an image build of the whole stack. Un-cached that is
+# minutes per PR for a suite that mostly re-verifies untouched code, and a slow
+# flaky required check gets ignored — worse than not having it. So:
+#   * pull_request, only for stack-touching paths,
+#   * nightly on the default branch (the shape that would have caught a drift
+#     introduced by an unrelated merge),
+#   * manual dispatch.
+# It is intentionally NOT a required check yet; make it required once it has
+# been stable for a few weeks.
+#
+# Caching:
+#   * tiles/map.pmtiles is git-ignored and the backend only reports healthy after
+#     the basemap exists, so it is built once (make tiles) and restored from the
+#     cache afterwards — a cold rebuild every run would also risk the script's
+#     5-minute readiness wait.
+#   * ~/.cache/ms-playwright is keyed on the frontend lockfile, so the Chromium
+#     download only happens when Playwright's version actually changes.
+
+on:
+  pull_request:
+    paths:
+      - "frontend/**"
+      - "backend/**"
+      - "docker-compose.yml"
+      - "frontend/e2e/**"
+      - "scripts/e2e-playwright.sh"
+      - ".github/workflows/e2e.yml"
+  schedule:
+    # Nightly, 03:00 UTC, on the default branch.
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  playwright:
+    name: Playwright e2e (real Compose stack)
+    runs-on: ubuntu-latest
+    # The cold path builds both images, the basemap and Chromium; keep a generous
+    # ceiling so a slow runner reports a failure rather than hanging.
+    timeout-minutes: 60
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+
+      - name: Set up Node.js
+        uses: actions/setup-node@94196ee1d15439c1b6651cd87ef14e88ec435966
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --ignore-scripts --prefix frontend
+
+      - name: Restore the basemap archive (tiles/map.pmtiles)
+        id: tiles-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: tiles/map.pmtiles
+          # Bump the trailing version when the basemap recipe changes; the
+          # archive itself is a build artifact, not a source file.
+          key: pmtiles-${{ runner.os }}-v1
+
+      - name: Build the basemap archive (cache miss)
+        if: steps.tiles-cache.outputs.cache-hit != 'true'
+        run: make tiles
+
+      - name: Restore the Playwright Chromium browser
+        id: browsers-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
+
+      - name: Run the Playwright e2e suite
+        run: make test-playwright
+
+      - name: Upload the Playwright report and traces on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: playwright-report
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
