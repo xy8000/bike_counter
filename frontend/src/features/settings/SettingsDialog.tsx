@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
-import { resolutionOptions } from '../stationDetail/resolution'
+import { nativeResolutionNote, resolutionOptionViews } from '../stationDetail/resolution'
 import { TIMEFRAMES, TIMEFRAME_ORDER } from '../stationDetail/timeframes'
 import type { Timeframe } from '../stationDetail/types'
 import { useTrendSettings } from './TrendSettingsContext'
@@ -35,10 +35,14 @@ export function SettingsDialog({
   open,
   onOpenChange,
   settings,
+  nativeResolutionSeconds = null,
 }: Readonly<{
   open: boolean
   onOpenChange: (open: boolean) => void
   settings: TimeframeSettingsValue
+  /// The coarsest native bucket width of the page's source(s), if known. Levels
+  /// finer than this are shown but disabled (never hidden), with a note.
+  nativeResolutionSeconds?: number | null
 }>) {
   const { excludeNewStations, setExcludeNewStations } = useTrendSettings()
   const {
@@ -55,6 +59,8 @@ export function SettingsDialog({
     setExclude,
     setResolution,
   } = settings
+  const resolutionViews = resolutionOptionViews(timeframe, from, to, nativeResolutionSeconds)
+  const resolutionNote = nativeResolutionNote(nativeResolutionSeconds)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -115,15 +121,21 @@ export function SettingsDialog({
           <div>
             <span className="text-sm font-medium">Resolution</span>
             <div className="mt-2 flex flex-wrap gap-2">
-              {resolutionOptions(timeframe, from, to).map((option) => (
+              {resolutionViews.map((option) => (
                 <button
                   key={option.level}
                   type="button"
                   onClick={() => setResolution(option.level)}
+                  disabled={option.disabled}
                   aria-pressed={resolution === option.level}
-                  title={`Resolution ${option.label}`}
+                  title={
+                    option.disabled
+                      ? `${option.label} unavailable: the source does not provide values that fine`
+                      : `Resolution ${option.label}`
+                  }
                   className={cn(
                     'rounded-md border px-3 py-1.5 text-sm transition-colors',
+                    option.disabled && 'cursor-not-allowed opacity-50',
                     resolution === option.level
                       ? 'border-primary bg-primary text-primary-foreground'
                       : 'hover:bg-muted',
@@ -133,6 +145,9 @@ export function SettingsDialog({
                 </button>
               ))}
             </div>
+            {resolutionNote && (
+              <p className="mt-2 text-xs text-muted-foreground">{resolutionNote}</p>
+            )}
           </div>
 
           <div

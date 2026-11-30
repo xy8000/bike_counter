@@ -100,6 +100,22 @@ impl StationAnalyticsService {
         Ok(map)
     }
 
+    /// The coarsest native bucket width (seconds) across the given channels, read
+    /// from the pre-aggregated `measurement_channel_bounds` table (one indexed
+    /// row per channel — never a scan of `measurements`). `None` when no channel
+    /// reports a width yet, so the caller keeps its pre-clamping behaviour.
+    fn native_resolution_seconds(
+        &self,
+        channel_ids: &[ChannelId],
+    ) -> Result<Option<i64>, DomainError> {
+        Ok(self
+            .measurement_repository
+            .channel_bounds(channel_ids)?
+            .into_iter()
+            .filter_map(|bounds| bounds.resolution_seconds)
+            .max())
+    }
+
     /// The positioned stations inside `bounds`, excluding the given ids (the
     /// disabled stations the frontend grays out and keeps out of the
     /// aggregation). The bounds filter is pushed down into the repository, so a
@@ -506,6 +522,10 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
         let channels = self
             .channel_repository
             .find_by_counting_station_id(CountingStationId(station.id.0))?;
+        let channel_ids: Vec<ChannelId> = channels
+            .iter()
+            .map(|channel| ChannelId(channel.id.0))
+            .collect();
         Ok(StationDetailPage {
             station,
             channels,
@@ -513,6 +533,7 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
                 self.job_repository.as_ref(),
                 self.data_source_repository.as_ref(),
             )?,
+            resolution_seconds: self.native_resolution_seconds(&channel_ids)?,
         })
     }
 
@@ -584,6 +605,11 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
         };
         graphs::apply_resolution(&mut pair.current, resolution);
         graphs::apply_resolution(&mut pair.previous, resolution);
+        // Clamp, never reject: a request finer than the source's native width is
+        // served at the native width, and the graphs payload reports that width.
+        let native = self.native_resolution_seconds(&channel_ids)?;
+        graphs::clamp_to_native(&mut pair.current, native);
+        graphs::clamp_to_native(&mut pair.previous, native);
         graphs::period_graphs_per_channel(
             self.measurement_repository.as_ref(),
             &pair.current,
@@ -618,6 +644,8 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
             .collect();
         let mut current = graphs::custom_window(tz, from, to)?;
         graphs::apply_resolution(&mut current, resolution);
+        let native = self.native_resolution_seconds(&channel_ids)?;
+        graphs::clamp_to_native(&mut current, native);
         graphs::period_graphs_per_channel(
             self.measurement_repository.as_ref(),
             &current,
@@ -719,6 +747,7 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
                 hourly_previous: Vec::new(),
                 station_pie: Vec::new(),
                 per_station: Vec::new(),
+                resolution: None,
             });
         };
         let channels_by_station = self.channels_by_station(&included)?;
@@ -735,6 +764,9 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
         };
         graphs::apply_resolution(&mut pair.current, resolution);
         graphs::apply_resolution(&mut pair.previous, resolution);
+        let native = self.native_resolution_seconds(&channel_ids)?;
+        graphs::clamp_to_native(&mut pair.current, native);
+        graphs::clamp_to_native(&mut pair.previous, native);
         graphs::period_graphs_per_station(
             self.measurement_repository.as_ref(),
             &pair.current,
@@ -771,6 +803,7 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
                 hourly_previous: Vec::new(),
                 station_pie: Vec::new(),
                 per_station: Vec::new(),
+                resolution: None,
             });
         };
         let channels_by_station = self.channels_by_station(&included)?;
@@ -780,6 +813,8 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
         let timezone = first.timezone.0.clone();
         let mut current = graphs::custom_window(tz, from, to)?;
         graphs::apply_resolution(&mut current, resolution);
+        let native = self.native_resolution_seconds(&channel_ids)?;
+        graphs::clamp_to_native(&mut current, native);
         graphs::period_graphs_per_station(
             self.measurement_repository.as_ref(),
             &current,

@@ -22,12 +22,12 @@ use crate::core::domain::jobs::repository_port::JobRepository;
 use crate::core::domain::measurements::measurement::Measurement;
 use crate::core::domain::measurements::measurement::value_objects as measurement_vo;
 use crate::core::domain::measurements::repository_port::{
-    BucketGranularity, ChannelBucket, ChannelFirst, ChannelHourTotal, ChannelTotal,
+    BucketGranularity, ChannelBounds, ChannelBucket, ChannelFirst, ChannelHourTotal, ChannelTotal,
     ChannelWeekdayTotal, HourTotal, MeasurementRepository, MonthTotal, TimeBucket, WeekdayTotal,
 };
 use crate::core::domain::station_analytics::service_port::StationAnalyticsServicePort;
 use crate::core::domain::station_analytics::{
-    GeoBounds, GraphTimeframe, MetricKey, MetricWindow, StationsSummaryOverview,
+    GeoBounds, GraphResolution, GraphTimeframe, MetricKey, MetricWindow, StationsSummaryOverview,
 };
 
 const STATION_1: u128 = 0x1;
@@ -177,6 +177,9 @@ struct MemoryMeasurementRepository {
     /// How often the set-based per-channel daily aggregate ran. Used to assert
     /// the query count of `metric_windows` (8 per distinct timezone).
     sum_daily_by_channel_calls: Arc<AtomicUsize>,
+    /// Native bucket width per channel, as the rollup-maintained bounds table
+    /// would report it. Absent channels keep an unknown (`None`) width.
+    resolutions: BTreeMap<Uuid, i64>,
 }
 
 impl MemoryMeasurementRepository {
@@ -184,7 +187,18 @@ impl MemoryMeasurementRepository {
         Self {
             measurements,
             sum_daily_by_channel_calls: Arc::new(AtomicUsize::new(0)),
+            resolutions: BTreeMap::new(),
         }
+    }
+
+    /// Marks the given channels (`(channel id, seconds)`) as having a known
+    /// native bucket width.
+    fn with_resolutions(mut self, resolutions: &[(u128, i64)]) -> Self {
+        self.resolutions = resolutions
+            .iter()
+            .map(|(channel, seconds)| (Uuid::from_u128(*channel), *seconds))
+            .collect();
+        self
     }
 
     fn sum_daily_by_channel_call_count(&self) -> usize {
@@ -533,6 +547,35 @@ impl MeasurementRepository for MemoryMeasurementRepository {
             })
             .collect())
     }
+
+    fn channel_bounds(
+        &self,
+        channel_ids: &[measurement_vo::ChannelId],
+    ) -> Result<Vec<ChannelBounds>, DomainError> {
+        // Mirrors the Postgres adapter: one row per channel with rows, carrying
+        // the pre-aggregated native width (unknown when the test did not set it).
+        let mut bounds: BTreeMap<Uuid, (DateTime<Utc>, DateTime<Utc>)> = BTreeMap::new();
+        for m in self
+            .measurements
+            .iter()
+            .filter(|m| channel_ids.iter().any(|id| id.0 == m.channel_id.0))
+        {
+            let entry = bounds
+                .entry(m.channel_id.0)
+                .or_insert((m.timestamp.0, m.timestamp.0));
+            entry.0 = entry.0.min(m.timestamp.0);
+            entry.1 = entry.1.max(m.timestamp.0);
+        }
+        Ok(bounds
+            .into_iter()
+            .map(|(channel_id, (first, last))| ChannelBounds {
+                channel_id,
+                first,
+                last,
+                resolution_seconds: self.resolutions.get(&channel_id).copied(),
+            })
+            .collect())
+    }
 }
 
 struct MemoryJobRepository {
@@ -692,6 +735,30 @@ fn promenade_service(measurements: Vec<Measurement>) -> StationAnalyticsService 
         ],
         measurements,
         vec![],
+    )
+}
+
+/// The Promenade service with the given per-channel native widths (as the
+/// rollup-maintained bounds aggregate would report them).
+fn promenade_service_with_resolutions(
+    measurements: Vec<Measurement>,
+    resolutions: &[(u128, i64)],
+) -> StationAnalyticsService {
+    StationAnalyticsService::new(
+        Arc::new(MemoryCountingStationRepository {
+            stations: vec![station(STATION_1, "Promenade", None)],
+        }),
+        Arc::new(MemoryChannelRepository {
+            channels: vec![
+                channel(CHANNEL_A1, STATION_1, "Northbound"),
+                channel(CHANNEL_A2, STATION_1, "Southbound"),
+            ],
+        }),
+        Arc::new(MemoryMeasurementRepository::new(measurements).with_resolutions(resolutions)),
+        Arc::new(MemoryJobRepository { jobs: vec![] }),
+        Arc::new(MemoryDataSourceRepository {
+            data_sources: vec![],
+        }),
     )
 }
 
@@ -1080,6 +1147,101 @@ fn detail_computes_all_windows() {
         .unwrap();
     assert_eq!(sum_buckets(&year.current), 190, "all 2024 measurements");
     assert_eq!(sum_buckets(&year.previous), 25, "Dec 2023 + Jun 2023");
+}
+
+#[test]
+fn detail_page_reports_the_coarsest_native_channel_resolution() {
+    // Two channels, one hourly and one daily: the station label must use the
+    // coarsest width, so the chart never claims a finer bucket than one channel
+    // can deliver.
+    let service = promenade_service_with_resolutions(
+        vec![
+            measurement(CHANNEL_A1, 10, utc(2024, 1, 10, 12, 0, 0)),
+            measurement(CHANNEL_A2, 20, utc(2024, 1, 10, 0, 0, 0)),
+        ],
+        &[(CHANNEL_A1, 3600), (CHANNEL_A2, 86400)],
+    );
+    let page = service
+        .detail_page(station_vo::Id(Uuid::from_u128(STATION_1)), detail_now())
+        .unwrap();
+    assert_eq!(page.resolution_seconds, Some(86_400));
+}
+
+#[test]
+fn detail_page_without_a_known_resolution_reports_none() {
+    // Rollup-unaware/no-width case: the field stays null and the UI keeps every
+    // resolution selectable.
+    let service = promenade_service(vec![measurement(
+        CHANNEL_A1,
+        10,
+        utc(2024, 1, 10, 12, 0, 0),
+    )]);
+    let page = service
+        .detail_page(station_vo::Id(Uuid::from_u128(STATION_1)), detail_now())
+        .unwrap();
+    assert_eq!(page.resolution_seconds, None);
+}
+
+#[test]
+fn detail_graphs_clamps_a_finer_request_to_the_native_resolution() {
+    let service = promenade_service_with_resolutions(
+        vec![
+            measurement(CHANNEL_A1, 10, utc(2024, 1, 8, 0, 0, 0)),
+            measurement(CHANNEL_A1, 20, utc(2024, 1, 9, 0, 0, 0)),
+            measurement(CHANNEL_A1, 30, utc(2024, 1, 10, 0, 0, 0)),
+        ],
+        &[(CHANNEL_A1, 86_400), (CHANNEL_A2, 86_400)],
+    );
+    let id = station_vo::Id(Uuid::from_u128(STATION_1));
+
+    // An hourly request on a daily-only station is served at the native width
+    // (clamped, not rejected) and says so.
+    let week = service
+        .detail_graphs_timeframe(
+            id,
+            GraphTimeframe::Week,
+            Some(GraphResolution::Hour),
+            detail_now(),
+            false,
+        )
+        .unwrap();
+    assert_eq!(week.resolution, Some(GraphResolution::Day));
+    // One bucket per local day, anchored at local midnight — never an hourly
+    // `00:00`-only series.
+    assert_eq!(week.current.len(), 3);
+    assert_eq!(sum_buckets(&week.current), 60);
+
+    // A coarser request is untouched: it already matches what the data supports.
+    let week = service
+        .detail_graphs_timeframe(
+            id,
+            GraphTimeframe::Week,
+            Some(GraphResolution::Day),
+            detail_now(),
+            false,
+        )
+        .unwrap();
+    assert_eq!(week.resolution, Some(GraphResolution::Day));
+}
+
+#[test]
+fn detail_graphs_without_a_known_resolution_keeps_the_requested_width() {
+    let service = promenade_service(vec![measurement(
+        CHANNEL_A1,
+        10,
+        utc(2024, 1, 10, 12, 0, 0),
+    )]);
+    let graphs = service
+        .detail_graphs_timeframe(
+            station_vo::Id(Uuid::from_u128(STATION_1)),
+            GraphTimeframe::Week,
+            Some(GraphResolution::Hour),
+            detail_now(),
+            false,
+        )
+        .unwrap();
+    // No clamping (unknown width) and the payload reports the effective width.
+    assert_eq!(graphs.resolution, Some(GraphResolution::Hour));
 }
 
 #[test]

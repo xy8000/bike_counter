@@ -4,7 +4,13 @@
 /// `resolution` query token) is derived from the current timeframe/range so a
 /// single persisted level keeps its meaning as the selection changes.
 import type { FixedTimeframe, Timeframe } from './types'
-import { dateFromInput, type GranularityKey } from './timeframes'
+import {
+  clampGranularity,
+  dateFromInput,
+  isFinerThanNative,
+  nativeResolutionHint,
+  type GranularityKey,
+} from './timeframes'
 
 /// The three resolution levels offered by the settings dialog.
 export type ResolutionLevel = 'high' | 'mid' | 'low'
@@ -89,6 +95,38 @@ export function resolutionOptions(
 ): ResolutionOption[] {
   if (timeframe === 'individual') return individualOptions(from, to)
   return FIXED_OPTIONS[timeframe]
+}
+
+/// One selectable resolution plus whether the source can actually deliver it.
+/// Finer-than-native levels stay visible (the user should see what exists) but
+/// are disabled, so the control never offers precision the data lacks.
+export interface ResolutionOptionView extends ResolutionOption {
+  disabled: boolean
+}
+
+/// The resolution options annotated with availability for the source's native
+/// resolution. An unknown (`null`) native width disables nothing.
+export function resolutionOptionViews(
+  timeframe: Timeframe,
+  from: string | null,
+  to: string | null,
+  nativeResolutionSeconds: number | null | undefined,
+): ResolutionOptionView[] {
+  return resolutionOptions(timeframe, from, to).map((option) => ({
+    ...option,
+    disabled: isFinerThanNative(option.granularity, nativeResolutionSeconds),
+  }))
+}
+
+/// The readable note shown with the resolution options when the source cannot
+/// deliver the finest level(s), e.g. "This source provides daily values, so
+/// finer resolutions are unavailable." `null` when every level is available.
+export function nativeResolutionNote(
+  nativeResolutionSeconds: number | null | undefined,
+): string | null {
+  if (!isFinerThanNative('15m', nativeResolutionSeconds)) return null
+  const coarsest = clampGranularity('15m', nativeResolutionSeconds)
+  return `This ${nativeResolutionHint(coarsest)}, so finer resolutions are unavailable.`
 }
 
 /// The concrete granularity key of a resolution level for the current selection

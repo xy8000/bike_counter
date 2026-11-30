@@ -59,9 +59,11 @@ function dedupe(axis: (time: number) => string): (time: number) => string {
 }
 
 /// Axis label for the overlapped week chart: the aligned domain is anchored on a
-/// Monday, so a short weekday name marks each day. The week timeframe uses
-/// 1-hour buckets, so the local time is appended — a bare weekday name would
-/// repeat (e.g. `Mo Mo Mo Mo`) when Recharts emits several ticks per day.
+/// Monday, so a short weekday name marks each day. Sub-day buckets (15-minute /
+/// 30-minute / hourly) append the local time — a bare weekday name would repeat
+/// (e.g. `Mo Mo Mo Mo`) when Recharts emits several ticks per day — while day
+/// buckets use the date-only [`weekdayDayAxis`] instead (a daily source must not
+/// render `Mo 00:00`).
 function weekdayAxis(time: number): string {
   const date = new Date(time)
   const weekday = date.toLocaleDateString(LOCALE, { weekday: 'short' })
@@ -294,6 +296,90 @@ function granularityTooltip(granularity: GranularityKey): (time: number) => stri
   return granularity === '15m' || granularity === '30m' || granularity === 'hour'
     ? formatFullDateTime
     : formatFullDate
+}
+
+/// The width of a bucket granularity in seconds. The calendar tiers use their
+/// shortest possible length; that is enough to order them and to compare them
+/// with a native width (mirrors the backend's `GraphResolution::at_least`).
+const GRANULARITY_SECONDS: Record<GranularityKey, number> = {
+  '15m': 15 * 60,
+  '30m': 30 * 60,
+  hour: 60 * 60,
+  day: 24 * 60 * 60,
+  week: 7 * 24 * 60 * 60,
+  month: 28 * 24 * 60 * 60,
+  quarter: 90 * 24 * 60 * 60,
+}
+
+/// The width of a bucket granularity in seconds.
+export function granularitySeconds(granularity: GranularityKey): number {
+  return GRANULARITY_SECONDS[granularity]
+}
+
+/// Whether a requested bucket is finer than the source's native resolution.
+/// Unknown (`null`/absent) or non-positive widths are never "finer", so a
+/// station whose resolution is not known keeps every level selectable.
+export function isFinerThanNative(
+  granularity: GranularityKey,
+  nativeSeconds: number | null | undefined,
+): boolean {
+  return (
+    typeof nativeSeconds === 'number' &&
+    Number.isFinite(nativeSeconds) &&
+    nativeSeconds > 0 &&
+    granularitySeconds(granularity) < nativeSeconds
+  )
+}
+
+/// The coarsest of a requested granularity and the source's native width — the
+/// same clamp the API applies, so a shared link never claims finer precision.
+export function clampGranularity(
+  granularity: GranularityKey,
+  nativeSeconds: number | null | undefined,
+): GranularityKey {
+  if (!isFinerThanNative(granularity, nativeSeconds)) return granularity
+  const native = nativeSeconds as number
+  if (native <= 15 * 60) return '15m'
+  if (native <= 30 * 60) return '30m'
+  if (native <= 60 * 60) return 'hour'
+  if (native <= 24 * 60 * 60) return 'day'
+  if (native <= 7 * 24 * 60 * 60) return 'week'
+  if (native <= 31 * 24 * 60 * 60) return 'month'
+  return 'quarter'
+}
+
+/// A readable phrase for the width a source natively delivers, used in the
+/// "source provides daily values" chart hint and the settings-dialog note.
+export function nativeResolutionHint(granularity: GranularityKey): string {
+  switch (granularity) {
+    case '15m':
+      return 'source provides quarter-hour values'
+    case '30m':
+      return 'source provides half-hour values'
+    case 'hour':
+      return 'source provides hourly values'
+    case 'day':
+      return 'source provides daily values'
+    case 'week':
+      return 'source provides weekly values'
+    case 'month':
+      return 'source provides monthly values'
+    case 'quarter':
+      return 'source provides quarterly values'
+  }
+}
+
+/// Adds the source-resolution hint to a chart config when the response's
+/// effective resolution had to be clamped to something coarser than the
+/// requested level. The config itself must already be built from the effective
+/// resolution, so its subtitle and axis describe the buckets that were drawn.
+export function withResolutionHint(
+  cfg: TimeframeConfig,
+  requested: GranularityKey,
+  effective: GranularityKey | null | undefined,
+): TimeframeConfig {
+  if (!effective || !isFinerThanNative(requested, granularitySeconds(effective))) return cfg
+  return { ...cfg, subtitle: `${cfg.subtitle} · ${nativeResolutionHint(effective)}` }
 }
 
 /// The x-axis formatter for a resolution within a fixed timeframe. Week overlays

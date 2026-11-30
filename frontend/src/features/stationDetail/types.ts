@@ -1,5 +1,6 @@
 /// Types for the counting-station detail page (BFF `station-detail/{id}`).
 import type { StationOverviewMetric } from '../stationOverview/types'
+import type { GranularityKey } from './timeframes'
 
 export interface ChannelRef {
   id: string
@@ -71,6 +72,11 @@ export interface PeriodGraphs {
   hourly_previous: HourTotal[]
   channel_pie: ChannelTotal[]
   per_channel: PerChannelSeries[]
+  /// The bucket resolution the series were actually aggregated into: the
+  /// requested level clamped to the source's native width, one of the
+  /// `GranularityKey` tokens. Null when the effective width has no token (the
+  /// 5-minute default of the day timeframe). The chart label derives from this.
+  resolution: GranularityKey | null
   /// Bike-Trends: true (detail page, setting on) when the station was introduced
   /// during the current + previous window of this timeframe, so there is no
   /// like-for-like previous period to compare.
@@ -101,6 +107,9 @@ export interface StationDetailPage {
   channel_count: number
   image_url: string
   last_update: string | null
+  /// Coarsest native bucket width (seconds) across the station's channels, or
+  /// null when unknown. The settings dialog disables finer resolutions.
+  resolution_seconds: number | null
   channels: ChannelRef[]
   _links: DetailLinks
 }

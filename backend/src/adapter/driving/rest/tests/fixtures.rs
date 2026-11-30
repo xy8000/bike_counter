@@ -208,6 +208,7 @@ pub fn sample_channel_repository() -> MockChannelRepository {
 pub fn sample_measurement_repository() -> MockMeasurementRepository {
     MockMeasurementRepository {
         measurements: vec![measurement_a(), measurement_b()],
+        channel_resolutions: Default::default(),
     }
 }
 

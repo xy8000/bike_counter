@@ -205,6 +205,10 @@ impl ChannelRepository for MockChannelRepository {
 
 pub struct MockMeasurementRepository {
     pub measurements: Vec<Measurement>,
+    /// Native bucket width per channel, as the rollup-maintained
+    /// `measurement_channel_bounds` aggregate would report it. Channels absent
+    /// from the map have an unknown width (no clamping).
+    pub channel_resolutions: BTreeMap<Uuid, i64>,
 }
 
 impl MeasurementRepository for MockMeasurementRepository {
@@ -412,6 +416,38 @@ impl MeasurementRepository for MockMeasurementRepository {
                 crate::core::domain::measurements::repository_port::ChannelFirst {
                     channel_id,
                     timestamp,
+                }
+            })
+            .collect())
+    }
+
+    fn channel_bounds(
+        &self,
+        channel_ids: &[measurement_vo::ChannelId],
+    ) -> Result<Vec<crate::core::domain::measurements::repository_port::ChannelBounds>, DomainError>
+    {
+        // Mirrors the Postgres adapter's bounds aggregate: one row per channel
+        // with rows, carrying the pre-aggregated native width (absent = unknown).
+        let mut bounds: BTreeMap<Uuid, (DateTime<Utc>, DateTime<Utc>)> = BTreeMap::new();
+        for m in self
+            .measurements
+            .iter()
+            .filter(|m| channel_ids.iter().any(|id| id.0 == m.channel_id.0))
+        {
+            let entry = bounds
+                .entry(m.channel_id.0)
+                .or_insert((m.timestamp.0, m.timestamp.0));
+            entry.0 = entry.0.min(m.timestamp.0);
+            entry.1 = entry.1.max(m.timestamp.0);
+        }
+        Ok(bounds
+            .into_iter()
+            .map(|(channel_id, (first, last))| {
+                crate::core::domain::measurements::repository_port::ChannelBounds {
+                    channel_id,
+                    first,
+                    last,
+                    resolution_seconds: self.channel_resolutions.get(&channel_id).copied(),
                 }
             })
             .collect())

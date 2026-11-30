@@ -2926,6 +2926,27 @@ WHERE (d.name = 'Münster' AND s.name IN ('Bismarckallee', 'Bohlweg', 'Coesfelde
    OR (d.name = 'Bonn'    AND s.name IN ('BN - Bröltalbahnweg', 'BN - Brühler Straße', 'BN - Estermannufer'))
    OR (d.name = 'Hamburg' AND s.name IN ('MQ1.2', 'MQ1.3', 'MQ10.1+10.2'));
 
+-- A daily-only source for the resolution-affordance spec: the (otherwise
+-- unsynthesized) Münster station "Neutor" gets one 86400 s value per day for the
+-- last 30 days. Its per-channel native width is 1-day, so the detail page must
+-- label "This week" as 1-day buckets (never 1-hour) and the settings dialog must
+-- disable the finer levels. This is the issue's "daily-only source" case.
+INSERT INTO measurements (id, value, channel_id, timestamp, resolution_seconds, interval_end)
+SELECT gen_random_uuid(),
+       (40 + ((extract(dow FROM ts))::int % 3) * 15)::bigint,
+       c.id,
+       ts,
+       86400,
+       NULL
+FROM channels c
+JOIN counting_stations s ON s.id = c.counting_station_id
+CROSS JOIN LATERAL generate_series(
+    now() - interval '30 days',
+    now(),
+    interval '1 day'
+) AS ts
+WHERE s.name = 'Neutor';
+
 -- Pre-finished jobs: the schedulers skip their startup run (never overdue — the
 -- data_source_update finished_at is in the future so the cron-based overdue test
 -- can never fire). The jobs are belt-and-braces: the Playwright orchestrator

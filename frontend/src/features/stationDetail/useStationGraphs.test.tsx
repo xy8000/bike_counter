@@ -13,6 +13,7 @@ const GRAPHS: PeriodGraphs = {
   hourly_previous: [],
   channel_pie: [],
   per_channel: [],
+  resolution: 'hour',
   is_new: false,
 }
 

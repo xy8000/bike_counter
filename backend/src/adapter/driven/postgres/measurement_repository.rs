@@ -1224,7 +1224,7 @@ impl MeasurementRepository for PostgresMeasurementRepository {
         let channel_uuids: Vec<Uuid> = channel_ids.iter().map(|id| id.0).collect();
         let rows = client
             .query(
-                "SELECT channel_id, first_timestamp, last_timestamp \
+                "SELECT channel_id, first_timestamp, last_timestamp, resolution_seconds \
                  FROM measurement_channel_bounds \
                  WHERE channel_id = ANY($1::uuid[])",
                 &[&channel_uuids],
@@ -1236,6 +1236,7 @@ impl MeasurementRepository for PostgresMeasurementRepository {
                 channel_id: row.get(0),
                 first: row.get(1),
                 last: row.get(2),
+                resolution_seconds: row.get(3),
             })
             .collect();
         // Cold start: a channel the backfill has not reached yet has no row. Fall
@@ -1264,6 +1265,10 @@ impl MeasurementRepository for PostgresMeasurementRepository {
                     channel_id: row.channel_id,
                     first,
                     last: row.timestamp,
+                    // The raw fallback cannot report the pre-aggregated width
+                    // without scanning the channel's history, so it stays
+                    // unknown (no clamping) until the rollup job fills the row.
+                    resolution_seconds: None,
                 });
             }
         }
@@ -1414,21 +1419,50 @@ impl MeasurementRepository for PostgresMeasurementRepository {
         // This covers the whole expanded range (no interior-local-day filter), so
         // the global extremes are never clipped; `LEAST`/`GREATEST` merge a chunk
         // into the stored bounds, so the union over a full backfill is exact and an
-        // incremental refresh only ever widens them.
+        // incremental refresh only ever widens them. `resolution_seconds` stores
+        // the channel's coarsest native bucket width (the daily-only sources must
+        // not be labelled hourly); `GREATEST` ignores NULLs, so a merge also
+        // upgrades a row still missing its width.
         transaction
             .execute(
                 "INSERT INTO measurement_channel_bounds \
-                     (channel_id, first_timestamp, last_timestamp) \
-                 SELECT channel_id, MIN(timestamp), MAX(timestamp) \
+                     (channel_id, first_timestamp, last_timestamp, resolution_seconds) \
+                 SELECT channel_id, MIN(timestamp), MAX(timestamp), MAX(resolution_seconds) \
                  FROM measurements \
                  WHERE timestamp >= $1 AND timestamp < $2 \
                  GROUP BY channel_id \
                  ON CONFLICT (channel_id) DO UPDATE \
                  SET first_timestamp = LEAST(measurement_channel_bounds.first_timestamp, EXCLUDED.first_timestamp), \
-                     last_timestamp = GREATEST(measurement_channel_bounds.last_timestamp, EXCLUDED.last_timestamp)",
+                     last_timestamp = GREATEST(measurement_channel_bounds.last_timestamp, EXCLUDED.last_timestamp), \
+                     resolution_seconds = GREATEST(measurement_channel_bounds.resolution_seconds, EXCLUDED.resolution_seconds)",
                 &[&expanded_from, &expanded_to],
             )
             .map_err(|error| DomainError::Database(super::db_error(&error)))?;
+
+        // Upgrade path: the width column is new, so already-built bounds rows keep
+        // `NULL` until a refresh reaches their channel. Fill them once from the
+        // daily rollup (which carries the per-row widths and is already built)
+        // instead of scanning `measurements`; the cheap existence probe keeps the
+        // aggregate off the steady-state path.
+        let missing_widths: bool = transaction
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM measurement_channel_bounds WHERE resolution_seconds IS NULL)",
+                &[],
+            )
+            .map_err(|error| DomainError::Database(super::db_error(&error)))?
+            .get(0);
+        if missing_widths {
+            transaction
+                .execute(
+                    "UPDATE measurement_channel_bounds b \
+                     SET resolution_seconds = daily.resolution_seconds \
+                     FROM (SELECT channel_id, MAX(resolution_seconds) AS resolution_seconds \
+                           FROM measurement_daily GROUP BY channel_id) daily \
+                     WHERE b.channel_id = daily.channel_id AND b.resolution_seconds IS NULL",
+                    &[],
+                )
+                .map_err(|error| DomainError::Database(super::db_error(&error)))?;
+        }
 
         transaction
             .commit()
@@ -2909,6 +2943,8 @@ mod tests {
         assert_eq!(cold[0].channel_id, channel_id().0);
         assert_eq!(cold[0].first, first);
         assert_eq!(cold[0].last, last);
+        // The raw fallback cannot know the native width: it stays unknown.
+        assert_eq!(cold[0].resolution_seconds, None);
 
         // A refresh populates the rollups, the bounds aggregate and the cached
         // global bounds.
@@ -2918,6 +2954,8 @@ mod tests {
         let stored = repository.channel_bounds(&ids).unwrap();
         assert_eq!(stored[0].first, first);
         assert_eq!(stored[0].last, last);
+        // The rollup job persists the channel's coarsest native width.
+        assert_eq!(stored[0].resolution_seconds, Some(3600));
         assert_eq!(
             repository.measurement_bounds().unwrap(),
             Some((first, last))
@@ -2944,6 +2982,29 @@ mod tests {
         let widened = repository.channel_bounds(&ids).unwrap();
         assert_eq!(widened[0].first, earlier);
         assert_eq!(widened[0].last, last);
+        // A finer row does not lower the stored width (it is the coarsest).
+        assert_eq!(widened[0].resolution_seconds, Some(3600));
+
+        // A coarser row raises it: this is what a mixed-resolution source
+        // reports, and the clamp then serves every request at the daily width.
+        let daily = base + chrono::Duration::hours(6);
+        repository
+            .save_batch(vec![Measurement {
+                id: value_objects::Id(Uuid::from_u128(4)),
+                value: value_objects::Value(3),
+                channel_id: channel_id(),
+                timestamp: value_objects::Timestamp(daily),
+                resolution_seconds: value_objects::ResolutionSeconds(86_400),
+                interval_end: None,
+            }])
+            .unwrap();
+        repository
+            .refresh_rollups(daily, daily + chrono::Duration::seconds(1))
+            .unwrap();
+        assert_eq!(
+            repository.channel_bounds(&ids).unwrap()[0].resolution_seconds,
+            Some(86_400)
+        );
 
         // Completing the backfill switches the reads over to the rollup; the value
         // is unchanged because the rollup is exact.

@@ -3,12 +3,16 @@ import type { BarSeries } from './TimeSeriesBarChart'
 import {
   TIMEFRAMES,
   alignSeries,
+  clampGranularity,
   customTimeframeConfig,
   dateFromInput,
   dateToInput,
   fixedTimeframeConfig,
+  granularitySeconds,
   granularitySubtitle,
+  isFinerThanNative,
   timeframeSeries,
+  withResolutionHint,
 } from './timeframes'
 import type { TimeBucket } from './types'
 
@@ -39,6 +43,67 @@ describe('granularitySubtitle', () => {
     expect(granularitySubtitle('week')).toBe('1-week buckets')
     expect(granularitySubtitle('month')).toBe('1-month buckets')
     expect(granularitySubtitle('quarter')).toBe('1-quarter buckets')
+  })
+})
+
+describe('resolution clamping', () => {
+  it('orders the granularities by bucket width', () => {
+    expect(granularitySeconds('15m')).toBe(900)
+    expect(granularitySeconds('hour')).toBe(3600)
+    expect(granularitySeconds('day')).toBe(86_400)
+    expect(granularitySeconds('week')).toBe(7 * 86_400)
+  })
+
+  it('treats only finer-than-native buckets as clamped', () => {
+    expect(isFinerThanNative('hour', 86_400)).toBe(true)
+    expect(isFinerThanNative('day', 86_400)).toBe(false)
+    expect(isFinerThanNative('hour', null)).toBe(false)
+    expect(isFinerThanNative('hour', 0)).toBe(false)
+  })
+
+  it('clamps a requested granularity to the source width', () => {
+    expect(clampGranularity('hour', 86_400)).toBe('day')
+    expect(clampGranularity('30m', 3600)).toBe('hour')
+    expect(clampGranularity('15m', 1800)).toBe('30m')
+    // Already as coarse as (or coarser than) the source: untouched.
+    expect(clampGranularity('day', 86_400)).toBe('day')
+    expect(clampGranularity('week', 300)).toBe('week')
+  })
+})
+
+describe('withResolutionHint', () => {
+  it('appends the source hint when the response had to clamp', () => {
+    const cfg = fixedTimeframeConfig('week', 'day')
+    expect(withResolutionHint(cfg, 'hour', 'day').subtitle).toBe(
+      '1-day buckets · source provides daily values',
+    )
+  })
+
+  it('keeps the plain subtitle when no clamp happened or the width is unknown', () => {
+    const cfg = fixedTimeframeConfig('week', 'day')
+    expect(withResolutionHint(cfg, 'day', 'day').subtitle).toBe('1-day buckets')
+    expect(withResolutionHint(cfg, 'hour', null).subtitle).toBe('1-day buckets')
+  })
+})
+
+describe('week axis for a day bucket', () => {
+  it('renders date-only weekday labels, never a 00:00 time', () => {
+    const cfg = fixedTimeframeConfig('week', 'day')
+    // Monday 2024-01-08, midnight — the old hourly axis rendered `Mo 00:00`.
+    const label = cfg.axis(new Date(2024, 0, 8, 0, 0).getTime())
+    expect(label.length).toBeGreaterThan(0)
+    expect(label).not.toContain(':')
+    expect(label).not.toContain('00:00')
+    expect(cfg.axisRotate).toBe(false)
+  })
+
+  it('keeps the weekday+time axis for sub-day buckets', () => {
+    const label = fixedTimeframeConfig('week', 'hour').axis(new Date(2024, 0, 8, 12, 0).getTime())
+    expect(label).toContain(':')
+  })
+
+  it('labels the week chart as 1-day buckets for a day bucket', () => {
+    expect(fixedTimeframeConfig('week', 'day').subtitle).toBe('1-day buckets')
   })
 })
 

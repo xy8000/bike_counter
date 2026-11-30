@@ -117,6 +117,11 @@ pub struct ChannelBounds {
     pub channel_id: Uuid,
     pub first: DateTime<Utc>,
     pub last: DateTime<Utc>,
+    /// The coarsest native bucket width (seconds) of the channel's rows, read
+    /// from the rollup-maintained bounds aggregate. `None` when the width is not
+    /// known yet (the rollup job has not reached the channel, or the channel has
+    /// no rows): the analytics then keep their pre-clamping behaviour.
+    pub resolution_seconds: Option<i64>,
 }
 
 pub trait MeasurementRepository {
@@ -348,6 +353,9 @@ pub trait MeasurementRepository {
                     channel_id: id,
                     first,
                     last,
+                    // The raw fallback has no pre-aggregated width: the native
+                    // resolution stays unknown, so no clamping is applied.
+                    resolution_seconds: None,
                 });
             }
         }

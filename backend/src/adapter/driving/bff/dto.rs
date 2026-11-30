@@ -379,6 +379,11 @@ pub struct StationDetailPageDto {
     /// Timestamp of the most recent successful data-source update.
     #[schema(example = "2026-09-03T08:12:00Z")]
     pub last_update: Option<DateTime<Utc>>,
+    /// Coarsest native bucket width (seconds) across the station's channels
+    /// (from the rollup-maintained bounds aggregate), or null when unknown. The
+    /// settings dialog disables resolutions finer than this.
+    #[schema(example = 86400, nullable = true)]
+    pub resolution_seconds: Option<i64>,
     pub channels: Vec<ChannelRefDto>,
     #[serde(rename = "_links")]
     pub links: HashMap<String, LinkDto>,
@@ -510,6 +515,12 @@ pub struct PeriodGraphsDto {
     pub hourly_previous: Vec<HourTotalDto>,
     pub channel_pie: Vec<ChannelTotalDto>,
     pub per_channel: Vec<PerChannelSeriesDto>,
+    /// The bucket resolution the series were actually aggregated into (the
+    /// requested/derived width clamped to the data's native width), one of
+    /// `15m | 30m | hour | day | week | month | quarter`; null when the effective
+    /// width has no selectable token. The chart label derives from this.
+    #[schema(example = "day", nullable = true)]
+    pub resolution: Option<String>,
     /// Bike-Trends: true (detail page, setting on) when the station does not
     /// have data covering the whole current + previous window of this timeframe,
     /// so there is no like-for-like previous period to compare.
@@ -546,6 +557,9 @@ impl From<PeriodGraphs> for PeriodGraphsDto {
                     hourly_previous: hours(series.hourly_previous),
                 })
                 .collect(),
+            resolution: graphs
+                .resolution
+                .map(|resolution| resolution.as_str().to_string()),
             is_new: graphs.is_new,
         }
     }
@@ -700,6 +714,11 @@ pub struct SummaryPeriodGraphsDto {
     pub hourly_previous: Vec<HourTotalDto>,
     pub station_pie: Vec<StationTotalDto>,
     pub per_station: Vec<PerStationSeriesDto>,
+    /// The bucket resolution the aggregate series were actually aggregated into
+    /// (requested/derived width clamped to the coarsest native width across the
+    /// included stations); null when the width has no selectable token.
+    #[schema(example = "day", nullable = true)]
+    pub resolution: Option<String>,
 }
 
 impl From<SummaryPeriodGraphs> for SummaryPeriodGraphsDto {
@@ -732,6 +751,9 @@ impl From<SummaryPeriodGraphs> for SummaryPeriodGraphsDto {
                     hourly_previous: hours(series.hourly_previous),
                 })
                 .collect(),
+            resolution: graphs
+                .resolution
+                .map(|resolution| resolution.as_str().to_string()),
         }
     }
 }

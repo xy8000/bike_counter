@@ -186,6 +186,34 @@ pub(super) fn apply_resolution(window: &mut Window, resolution: Option<GraphReso
     }
 }
 
+/// The width a bucket granularity represents, in seconds. The calendar tiers
+/// use their shortest possible length; that is enough to order the tiers (and
+/// to compare them with a native width), which is all the clamp needs.
+fn granularity_width_seconds(granularity: BucketGranularity) -> i64 {
+    match granularity {
+        BucketGranularity::Fixed { seconds } => seconds,
+        BucketGranularity::Day => SECONDS_PER_DAY,
+        BucketGranularity::Week => 7 * SECONDS_PER_DAY,
+        BucketGranularity::Month => 28 * SECONDS_PER_DAY,
+        BucketGranularity::Quarter => 90 * SECONDS_PER_DAY,
+    }
+}
+
+/// Widens a window's buckets to the data's native resolution when they are
+/// finer than the source can deliver (a daily source cannot produce hourly
+/// halves of a day, so it is served as day buckets). The request is clamped, not
+/// rejected, so old/shared `resolution=high` links keep working; an unknown
+/// (`None`) native width leaves the window exactly as requested.
+pub(super) fn clamp_to_native(window: &mut Window, native_seconds: Option<i64>) {
+    let Some(native_seconds) = native_seconds.filter(|seconds| *seconds > 0) else {
+        return;
+    };
+    if granularity_width_seconds(window.granularity) >= native_seconds {
+        return;
+    }
+    window.granularity = GraphResolution::at_least(native_seconds).to_bucket_granularity();
+}
+
 /// Whether buckets of this granularity are at most one day wide, so folding them
 /// into weekday totals is meaningful.
 fn is_daily_or_finer(granularity: BucketGranularity) -> bool {
@@ -895,6 +923,7 @@ pub(super) fn period_graphs_per_channel(
         hourly_previous: data.hourly_previous,
         channel_pie,
         per_channel,
+        resolution: GraphResolution::from_bucket_granularity(current.granularity),
         is_new,
     })
 }
@@ -960,6 +989,7 @@ pub(super) fn period_graphs_per_station(
         hourly_previous: data.hourly_previous,
         station_pie,
         per_station,
+        resolution: GraphResolution::from_bucket_granularity(current.granularity),
     })
 }
 
@@ -1078,6 +1108,51 @@ mod tests {
             BucketGranularity::Fixed { seconds: 30 * 60 }
         );
         assert_eq!(half_hour.origin, from);
+    }
+
+    #[test]
+    fn clamp_to_native_widens_only_buckets_finer_than_the_source() {
+        let from = utc(2026, 1, 1, 0, 0, 0);
+        let to = utc(2026, 1, 8, 0, 0, 0);
+        let window = |granularity| Window {
+            from,
+            to,
+            granularity,
+            origin: from,
+        };
+
+        // Hourly buckets on a daily-only source become day buckets.
+        let mut hourly = window(BucketGranularity::Fixed { seconds: 3600 });
+        clamp_to_native(&mut hourly, Some(86_400));
+        assert_eq!(hourly.granularity, BucketGranularity::Day);
+
+        // A 30-minute request on an hourly source becomes hourly buckets.
+        let mut half_hour = window(BucketGranularity::Fixed { seconds: 1800 });
+        clamp_to_native(&mut half_hour, Some(3600));
+        assert_eq!(
+            half_hour.granularity,
+            BucketGranularity::Fixed { seconds: 3600 }
+        );
+
+        // A 5-minute default is already as coarse as a 5-minute source: no
+        // clamp (the day timeframe keeps its 5-minute buckets).
+        let mut five_minutes = window(BucketGranularity::Fixed { seconds: 300 });
+        clamp_to_native(&mut five_minutes, Some(300));
+        assert_eq!(
+            five_minutes.granularity,
+            BucketGranularity::Fixed { seconds: 300 }
+        );
+
+        // Unknown native width and an already-coarser request are untouched.
+        let mut hourly = window(BucketGranularity::Fixed { seconds: 3600 });
+        clamp_to_native(&mut hourly, None);
+        assert_eq!(
+            hourly.granularity,
+            BucketGranularity::Fixed { seconds: 3600 }
+        );
+        let mut week = window(BucketGranularity::Week);
+        clamp_to_native(&mut week, Some(3600));
+        assert_eq!(week.granularity, BucketGranularity::Week);
     }
 
     #[test]

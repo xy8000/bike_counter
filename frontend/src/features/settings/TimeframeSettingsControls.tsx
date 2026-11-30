@@ -12,7 +12,14 @@ import type { TimeframeSettingsValue } from './useTimeframeSettings'
 /// open/closed state) lives here instead of being duplicated in both pages.
 export function TimeframeSettingsControls({
   settings,
-}: Readonly<{ settings: TimeframeSettingsValue }>) {
+  nativeResolutionSeconds = null,
+}: Readonly<{
+  settings: TimeframeSettingsValue
+  /// The page's coarsest native bucket width (station detail) or the coarsest
+  /// across the selected stations (summary), passed to the dialog so it can
+  /// disable resolutions finer than the source. `null` when unknown.
+  nativeResolutionSeconds?: number | null
+}>) {
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   return (
@@ -29,7 +36,12 @@ export function TimeframeSettingsControls({
         <SlidersHorizontal />
         Settings
       </Button>
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} settings={settings} />
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        settings={settings}
+        nativeResolutionSeconds={nativeResolutionSeconds}
+      />
     </div>
   )
 }

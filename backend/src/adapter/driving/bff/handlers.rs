@@ -547,6 +547,7 @@ pub async fn get_bff_station_detail_page(
         channel_count: page.channels.len(),
         image_url,
         last_update: page.last_update,
+        resolution_seconds: page.resolution_seconds,
         channels,
         links: detail_page_links(id, now),
     };
