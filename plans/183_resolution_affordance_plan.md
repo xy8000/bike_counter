@@ -43,7 +43,10 @@ data actually supports, and the API does not report what it bucketed by.
    and `NULL` only when the channel has no rows. A second, guarded `UPDATE`
    fills channels the incremental range did not touch from the already-built
    `measurement_daily` rollup (upgrade path), so no request path ever scans
-   `measurements`.
+   `measurements`. That upgrade fill has since moved out of the upsert into the
+   rollup job's backfill phase — see
+   [plan 185](185_resolution_width_fill_layering_plan.md); the upsert is a pure
+   `INSERT … ON CONFLICT DO UPDATE`.
 2. **Read it cheaply.** `ChannelBounds` gains `resolution_seconds`;
    `MeasurementRepository::channel_bounds` reads it from the bounds table (the
    cold-start raw fallback reports `None`, keeping today's behaviour). The
