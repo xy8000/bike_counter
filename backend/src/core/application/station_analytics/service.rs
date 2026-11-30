@@ -55,7 +55,39 @@ type ChannelMaps = (
     HashMap<uuid::Uuid, Vec<ChannelId>>,
 );
 
+/// The per-station lookup every detail analytics path needs: the station's
+/// timezone (typed and as the IANA string it is stored with), its channels and
+/// the channel ids the measurement queries take. Resolved once per request by
+/// `StationAnalyticsService::detail_scope` instead of re-derived per path.
+struct DetailScope {
+    tz: Tz,
+    timezone: String,
+    channels: Vec<Channel>,
+    channel_ids: Vec<ChannelId>,
+}
+
 impl StationAnalyticsService {
+    /// Resolves the station, its timezone and its channels for one detail
+    /// request — the preamble the per-station graphs paths share.
+    fn detail_scope(&self, station_id: Id) -> Result<DetailScope, DomainError> {
+        let station = self.counting_station_repository.find_by_id(station_id)?;
+        let tz: Tz = station.timezone.parse()?;
+        let timezone = station.timezone.0.clone();
+        let channels = self
+            .channel_repository
+            .find_by_counting_station_id(CountingStationId(station.id.0))?;
+        let channel_ids: Vec<ChannelId> = channels
+            .iter()
+            .map(|channel| ChannelId(channel.id.0))
+            .collect();
+        Ok(DetailScope {
+            tz,
+            timezone,
+            channels,
+            channel_ids,
+        })
+    }
+
     pub fn new(
         counting_station_repository: Arc<dyn CountingStationRepository + Send + Sync>,
         channel_repository: Arc<dyn ChannelRepository + Send + Sync>,
@@ -586,16 +618,12 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
         now: DateTime<Utc>,
         exclude_new_stations: bool,
     ) -> Result<PeriodGraphs, DomainError> {
-        let station = self.counting_station_repository.find_by_id(station_id)?;
-        let tz: Tz = station.timezone.parse()?;
-        let timezone = station.timezone.0.clone();
-        let channels = self
-            .channel_repository
-            .find_by_counting_station_id(CountingStationId(station.id.0))?;
-        let channel_ids: Vec<ChannelId> = channels
-            .iter()
-            .map(|channel| ChannelId(channel.id.0))
-            .collect();
+        let DetailScope {
+            tz,
+            timezone,
+            channels,
+            channel_ids,
+        } = self.detail_scope(station_id)?;
         let windows = graphs::graph_windows(tz, now)?;
         let mut pair = match timeframe {
             GraphTimeframe::Day => windows.day,
@@ -632,16 +660,12 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
         now: DateTime<Utc>,
         exclude_new_stations: bool,
     ) -> Result<PeriodGraphs, DomainError> {
-        let station = self.counting_station_repository.find_by_id(station_id)?;
-        let tz: Tz = station.timezone.parse()?;
-        let timezone = station.timezone.0.clone();
-        let channels = self
-            .channel_repository
-            .find_by_counting_station_id(CountingStationId(station.id.0))?;
-        let channel_ids: Vec<ChannelId> = channels
-            .iter()
-            .map(|channel| ChannelId(channel.id.0))
-            .collect();
+        let DetailScope {
+            tz,
+            timezone,
+            channels,
+            channel_ids,
+        } = self.detail_scope(station_id)?;
         let mut current = graphs::custom_window(tz, from, to)?;
         graphs::apply_resolution(&mut current, resolution);
         let native = self.native_resolution_seconds(&channel_ids)?;

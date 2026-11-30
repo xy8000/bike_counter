@@ -66,17 +66,31 @@ test('a daily-only station labels "This week" as 1-day buckets with date labels'
     statsSection(page).getByText('1-day buckets · source provides daily values'),
   ).toBeVisible()
 
-  // The week axis now renders dates, never the misleading `Mo 00:00` hourly form.
-  // Recharts draws the ticks when the series arrives, which can be a beat after
-  // the card subtitle renders — poll for them instead of sampling in that tick.
+  // The week axis renders weekday labels, never the misleading `Mo 00:00`
+  // hourly form. "This week" is the current calendar week, so a station whose
+  // data ends today only has one populated day in it — one tick is correct here;
+  // the many-bucket case is covered by the 30-day view below.
+  await expect
+    .poll(async () => (await xAxisLabels(page).allTextContents()).filter((l) => l.trim()).length)
+    .toBeGreaterThan(0)
+  const weekLabels = (await xAxisLabels(page).allTextContents()).map((label) => label.trim())
+  expect(weekLabels.filter(Boolean).every((label) => !label.includes(':'))).toBe(true)
+  expect(weekLabels).not.toContain('00:00')
+
+  // The 30-day window holds the whole seeded month of daily values, so the axis
+  // has many ticks: this is where "a whole axis, still without a time of day"
+  // is actually observable.
+  await page.goto(`/stations/${stationId}?timeframe=last_30_days`, {
+    waitUntil: 'domcontentloaded',
+  })
+  await expect(page.getByRole('link', { name: 'Back to map' })).toBeVisible()
   await expect
     .poll(async () => (await xAxisLabels(page).allTextContents()).filter((l) => l.trim()).length)
     .toBeGreaterThan(1)
-  const labels = (await xAxisLabels(page).allTextContents())
+  const monthLabels = (await xAxisLabels(page).allTextContents())
     .map((label) => label.trim())
     .filter(Boolean)
-  expect(labels.every((label) => !label.includes(':'))).toBe(true)
-  expect(labels).not.toContain('00:00')
+  expect(monthLabels.every((label) => !label.includes(':'))).toBe(true)
 })
 
 test('an hourly station still labels "This week" as 1-hour buckets', async ({ page }) => {
