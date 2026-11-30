@@ -3321,7 +3321,9 @@ mod tests {
         let base = Utc.with_ymd_and_hms(2024, 4, 1, 0, 0, 0).single().unwrap();
         let (
             TestRepo {
-                repository, pool, ..
+                repository,
+                pool,
+                _container,
             },
             _,
             _,
