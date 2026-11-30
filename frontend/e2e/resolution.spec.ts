@@ -67,10 +67,14 @@ test('a daily-only station labels "This week" as 1-day buckets with date labels'
   ).toBeVisible()
 
   // The week axis now renders dates, never the misleading `Mo 00:00` hourly form.
+  // Recharts draws the ticks when the series arrives, which can be a beat after
+  // the card subtitle renders — poll for them instead of sampling in that tick.
+  await expect
+    .poll(async () => (await xAxisLabels(page).allTextContents()).filter((l) => l.trim()).length)
+    .toBeGreaterThan(1)
   const labels = (await xAxisLabels(page).allTextContents())
     .map((label) => label.trim())
     .filter(Boolean)
-  expect(labels.length).toBeGreaterThan(1)
   expect(labels.every((label) => !label.includes(':'))).toBe(true)
   expect(labels).not.toContain('00:00')
 })
