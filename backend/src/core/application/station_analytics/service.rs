@@ -738,17 +738,7 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
     ) -> Result<SummaryPeriodGraphs, DomainError> {
         let included = self.included_stations(bounds, exclude)?;
         let Some(first) = included.first() else {
-            return Ok(SummaryPeriodGraphs {
-                current: Vec::new(),
-                previous: Vec::new(),
-                weekday_radar: Vec::new(),
-                weekday_radar_previous: Vec::new(),
-                hourly: Vec::new(),
-                hourly_previous: Vec::new(),
-                station_pie: Vec::new(),
-                per_station: Vec::new(),
-                resolution: None,
-            });
+            return Ok(SummaryPeriodGraphs::empty());
         };
         let channels_by_station = self.channels_by_station(&included)?;
         let (station_ids, channel_ids, station_of_channel) =
@@ -794,17 +784,7 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
     ) -> Result<SummaryPeriodGraphs, DomainError> {
         let included = self.included_stations(bounds, exclude)?;
         let Some(first) = included.first() else {
-            return Ok(SummaryPeriodGraphs {
-                current: Vec::new(),
-                previous: Vec::new(),
-                weekday_radar: Vec::new(),
-                weekday_radar_previous: Vec::new(),
-                hourly: Vec::new(),
-                hourly_previous: Vec::new(),
-                station_pie: Vec::new(),
-                per_station: Vec::new(),
-                resolution: None,
-            });
+            return Ok(SummaryPeriodGraphs::empty());
         };
         let channels_by_station = self.channels_by_station(&included)?;
         let (station_ids, channel_ids, station_of_channel) =

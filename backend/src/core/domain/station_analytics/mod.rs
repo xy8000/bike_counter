@@ -443,6 +443,25 @@ pub struct SummaryPeriodGraphs {
     pub resolution: Option<GraphResolution>,
 }
 
+impl SummaryPeriodGraphs {
+    /// The payload for a selection without any station: every series empty and
+    /// no effective resolution. Exists so the two "no station in bounds" paths
+    /// do not spell the ten-field literal out twice.
+    pub fn empty() -> Self {
+        Self {
+            current: Vec::new(),
+            previous: Vec::new(),
+            weekday_radar: Vec::new(),
+            weekday_radar_previous: Vec::new(),
+            hourly: Vec::new(),
+            hourly_previous: Vec::new(),
+            station_pie: Vec::new(),
+            per_station: Vec::new(),
+            resolution: None,
+        }
+    }
+}
+
 /// One station's share over a window (pie chart).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StationTotal {
