@@ -27,10 +27,10 @@ use crate::adapter::driving::bff::dto::{
     BffDataSourceImportsDto, BffDataSourceImportsQueryParams, BffDataSourceListDto,
     BffDataSourceListItemDto, BffStationQueryParams, BffStationSummaryQueryParams, ChannelRefDto,
     GlobalSummaryDto, GlobalSummaryQueryParams, MonthlyTotalsDto, PeriodGraphsDto, SidebarShellDto,
-    SidebarStationDto, SidebarStatsDto, StationDetailPageDto, StationMapDto, StationMapListDto,
-    StationOverviewDto, StationOverviewStatsDto, StationSearchDto, StationStatusDto,
-    StationSummaryDto, StationsSummaryOverviewDto, StationsSummaryPageDto, SummaryPeriodGraphsDto,
-    VersionDto,
+    SidebarStationDto, SidebarStatsDto, StationDetailPageDto, StationIdentityDto, StationMapDto,
+    StationMapListDto, StationOverviewDto, StationOverviewStatsDto, StationSearchDto,
+    StationStatusDto, StationSummaryDto, StationsSummaryOverviewDto, StationsSummaryPageDto,
+    SummaryPeriodGraphsDto, VersionDto,
 };
 use crate::adapter::driving::rest::dto::{ErrorResponseDto, LinkDto};
 use crate::adapter::driving::rest::handlers::{AppState, blocking, map_domain_error};
@@ -539,14 +539,16 @@ pub async fn get_bff_station_detail_page(
         .collect();
 
     let dto = StationDetailPageDto {
-        id: page.station.id.0,
-        name: page.station.name.0,
-        description: page.station.description.0,
-        latitude: page.station.coordinates.map(|c| c.latitude),
-        longitude: page.station.coordinates.map(|c| c.longitude),
-        channel_count: page.channels.len(),
-        image_url,
-        last_update: page.last_update,
+        station: StationIdentityDto {
+            id: page.station.id.0,
+            name: page.station.name.0,
+            description: page.station.description.0,
+            latitude: page.station.coordinates.map(|c| c.latitude),
+            longitude: page.station.coordinates.map(|c| c.longitude),
+            channel_count: page.channels.len(),
+            image_url,
+            last_update: page.last_update,
+        },
         resolution_seconds: page.resolution_seconds,
         channels,
         links: detail_page_links(id, now),
@@ -808,14 +810,16 @@ pub async fn get_bff_station_overview(
         LinkDto::new(format!("/api/bff/station-overview/{id}/stats")),
     );
     let dto = StationOverviewDto {
-        id: overview.station.id.0,
-        name: overview.station.name.0,
-        description: overview.station.description.0,
-        latitude: overview.station.coordinates.map(|c| c.latitude),
-        longitude: overview.station.coordinates.map(|c| c.longitude),
-        channel_count: overview.channel_count,
-        image_url,
-        last_update: overview.last_update,
+        station: StationIdentityDto {
+            id: overview.station.id.0,
+            name: overview.station.name.0,
+            description: overview.station.description.0,
+            latitude: overview.station.coordinates.map(|c| c.latitude),
+            longitude: overview.station.coordinates.map(|c| c.longitude),
+            channel_count: overview.channel_count,
+            image_url,
+            last_update: overview.last_update,
+        },
         detail_url: format!("/stations/{}", overview.station.id.0),
         links,
     };

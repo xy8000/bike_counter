@@ -227,8 +227,14 @@ pub struct VersionDto {
 /// and a HATEOAS `_links.stats` link to the stats sub-resource. The
 /// `total_bikes` + `metrics` aggregation lives in `GET /api/bff/station-overview/{id}/stats`
 /// so the name renders as soon as the identity arrives.
+// The station identity fields shared by the two "shell" payloads
+// (`StationOverviewDto` and `StationDetailPageDto`). Both carry the same eight
+// keys and the frontend reads them flat, so they are defined once and reused via
+// `#[serde(flatten)]` / `#[schema(inline)]`: the JSON shape stays exactly as
+// before, only the repetition goes away. Plain comments on purpose — utoipa
+// appends a flattened struct's doc comment to the parent schema description.
 #[derive(Debug, Clone, Serialize, ToSchema, PartialEq)]
-pub struct StationOverviewDto {
+pub struct StationIdentityDto {
     #[schema(example = "b0c14a80-ef0b-4f22-9d26-a4d07cbe5b5b")]
     pub id: Uuid,
     #[schema(example = "Hammer Straße")]
@@ -247,6 +253,13 @@ pub struct StationOverviewDto {
     /// Timestamp of the most recent successful data-source update.
     #[schema(example = "2026-09-03T08:12:00Z")]
     pub last_update: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema, PartialEq)]
+pub struct StationOverviewDto {
+    #[serde(flatten)]
+    #[schema(inline)]
+    pub station: StationIdentityDto,
     /// Link to the detail page.
     #[schema(example = "/stations/b0c14a80-ef0b-4f22-9d26-a4d07cbe5b5b")]
     pub detail_url: String,
@@ -361,24 +374,9 @@ pub struct AsOfQueryParams {
 /// each stats-card sub-resource (overview / graphs per timeframe / monthly).
 #[derive(Debug, Clone, Serialize, ToSchema, PartialEq)]
 pub struct StationDetailPageDto {
-    #[schema(example = "b0c14a80-ef0b-4f22-9d26-a4d07cbe5b5b")]
-    pub id: Uuid,
-    #[schema(example = "Hammer Straße")]
-    pub name: String,
-    #[schema(example = "Radzählstation an der Hammer Straße")]
-    pub description: String,
-    #[schema(example = 51.9557)]
-    pub latitude: Option<f64>,
-    #[schema(example = 7.6236)]
-    pub longitude: Option<f64>,
-    #[schema(example = 2)]
-    pub channel_count: usize,
-    /// URL of the image content (streamed by the BFF, never Garage directly).
-    #[schema(example = "/api/bff/assets/3f04ed9b-9d1f-4c66-a3f4-2b5f3d1f7c2a/content")]
-    pub image_url: String,
-    /// Timestamp of the most recent successful data-source update.
-    #[schema(example = "2026-09-03T08:12:00Z")]
-    pub last_update: Option<DateTime<Utc>>,
+    #[serde(flatten)]
+    #[schema(inline)]
+    pub station: StationIdentityDto,
     /// Coarsest native bucket width (seconds) across the station's channels
     /// (from the rollup-maintained bounds aggregate), or null when unknown. The
     /// settings dialog disables resolutions finer than this.

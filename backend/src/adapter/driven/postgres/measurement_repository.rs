@@ -3014,7 +3014,8 @@ mod tests {
             repository
                 .sum_daily(day_from, day_to, "UTC", &ids, None)
                 .unwrap(),
-            37
+            40,
+            "37 from the hourly rows plus the 3 of the daily-resolution row"
         );
     }
 

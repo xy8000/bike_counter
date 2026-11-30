@@ -431,6 +431,20 @@ async fn bff_live_endpoints_are_not_stored() {
 // OpenAPI
 // ---------------------------------------------------------------------------
 
+/// Whether an OpenAPI schema documents `field`, either at the top level or
+/// inside a flattened composition (`#[serde(flatten)]` renders as `allOf`).
+fn schema_documents(schema: &serde_json::Value, field: &str) -> bool {
+    let in_properties = |node: &serde_json::Value| {
+        node["properties"]
+            .as_object()
+            .is_some_and(|properties| properties.contains_key(field))
+    };
+    in_properties(schema)
+        || schema["allOf"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(in_properties))
+}
+
 #[tokio::test]
 async fn openapi_contains_bff_paths_schemas_and_tag() {
     let app = TestApp::new();
@@ -513,9 +527,7 @@ async fn openapi_contains_bff_paths_schemas_and_tag() {
         "PeriodGraphsDto should document its effective resolution"
     );
     assert!(
-        schemas["StationDetailPageDto"]["properties"]
-            .as_object()
-            .is_some_and(|properties| properties.contains_key("resolution_seconds")),
+        schema_documents(&schemas["StationDetailPageDto"], "resolution_seconds"),
         "StationDetailPageDto should document the native resolution"
     );
 
