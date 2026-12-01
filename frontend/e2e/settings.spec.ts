@@ -403,7 +403,7 @@ test('a period change is a draft: Cancel leaves the URL and the chart untouched'
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
   // The applied view is still the week one; no request was issued.
-  await expect(page.getByText('This week', { exact: true })).toBeVisible()
+  await expect(page.getByText('This week', { exact: true }).first()).toBeVisible()
   await expect(stats.getByText('30-minute buckets', { exact: true })).toBeVisible()
   await expect.poll(() => graphsRequests.length).toBe(0)
 })
@@ -448,19 +448,13 @@ test('the Last-30-days hourly x-axis shows unique dated labels, not repeated 00:
   await openDetailPage(page)
   const dialog = await openSettings(page)
 
-  // 30 days + the high (Hour) resolution of the 30-day set = ~720 hourly
+  // 30 days + the derived high (Hour) slot of the 30-day set = ~720 hourly
   // buckets. The regression labelled every visible tick with the bare
   // time-of-day, so they all collapsed to "00:00"; the fix dates each label
-  // (`dd.MM., HH:mm`). Apply (closing the dialog) between settings changes, as
-  // the timeframe assertion only settles once the dialogue is closed.
+  // (`dd.MM., HH:mm`).
   await dialog.getByRole('button', { name: 'Last 30 days', exact: true }).click()
   await dialog.getByRole('button', { name: 'Apply' }).click()
   await expect(page).toHaveURL(/[?&]timeframe=last_30_days/)
-  await expect(statsSection(page).getByText('1-day buckets', { exact: true })).toBeVisible()
-
-  const highDialog = await openSettings(page)
-  await highDialog.getByRole('button', { name: 'Hour', exact: true }).click()
-  await highDialog.getByRole('button', { name: 'Apply' }).click()
   await expect(page).toHaveURL(/[?&]resolution=high/)
   await expect(statsSection(page).getByText('1-hour buckets', { exact: true })).toBeVisible()
 
@@ -477,9 +471,10 @@ test('the This-year weekly x-axis shows each month once, no JanJanFebFeb', async
   await openDetailPage(page)
   const dialog = await openSettings(page)
 
-  // "This year" defaults to the mid resolution = 1-week buckets; the regression
-  // repeated the bare month name across several week buckets in each month.
+  // Choose "This year" and its mid level (Week); the regression repeated the
+  // bare month name across several week buckets in each month.
   await dialog.getByRole('button', { name: 'This year', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Week', exact: true }).click()
   await dialog.getByRole('button', { name: 'Apply' }).click()
   await expect(statsSection(page).getByText('1-week buckets', { exact: true })).toBeVisible()
 
