@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use postgres::types::ToSql;
 use uuid::Uuid;
@@ -15,29 +16,84 @@ use crate::core::domain::measurements::repository_port::{TimeBucket, WeekdayTota
 
 use super::pool::PgPool;
 
+/// How long an observed `measurement_rollup_state.backfilled` stays fresh.
+///
+/// The flag is **not** write-once: a rebuild sets it back to `false` (that is how
+/// #76 expresses "rebuild"), and an operator can flip it from a SQL session at any
+/// time. An unbounded cache would keep serving the rollups after they had been
+/// truncated, so the answer expires instead — the steady state still skips the
+/// query, and a database-side change is honoured within this window.
+const READINESS_TTL: Duration = Duration::from_secs(5);
+
 pub struct PostgresMeasurementRepository {
     pool: PgPool,
-    /// Cached view of `measurement_rollup_state.backfilled`. Once the one-time
-    /// backfill completes the flag only ever flips false -> true, so caching it
-    /// lets every steady-state read skip the readiness query.
-    rollups_ready: AtomicBool,
+    /// The last observed `backfilled` value and when it was observed. Read at most
+    /// once per `readiness_ttl` instead of once per analytics query.
+    readiness: ReadinessCache,
+    readiness_ttl: Duration,
+}
+
+/// A single-slot cache with an age, so a stale answer can be recognised instead of
+/// trusted forever. Kept separate from the repository so the expiry logic is
+/// testable without a database.
+#[derive(Default)]
+struct ReadinessCache {
+    entry: Mutex<Option<(Instant, bool)>>,
+}
+
+impl ReadinessCache {
+    /// The cached answer, when it is younger than `ttl`.
+    fn get(&self, now: Instant, ttl: Duration) -> Option<bool> {
+        let entry = *self.lock();
+        entry.and_then(|(at, ready)| (now.saturating_duration_since(at) < ttl).then_some(ready))
+    }
+
+    /// Records an answer as observed at `now`.
+    ///
+    /// Observations are not applied in order — a read that started before
+    /// `mark_rollups_ready` can finish after it — so an older observation never
+    /// replaces a newer one. Without this, a slow read could put `false` back over
+    /// the write-through and needlessly re-run a full backfill.
+    fn store(&self, now: Instant, ready: bool) {
+        let mut entry = self.lock();
+        if entry.is_some_and(|(at, _)| at > now) {
+            return;
+        }
+        *entry = Some((now, ready));
+    }
+
+    /// Recovers the last observed entry from a poisoned lock. That entry is still
+    /// TTL-bounded, so recovering it can never produce an unbounded stale answer —
+    /// and nothing in the critical section can panic, so this branch is defensive.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(Instant, bool)>> {
+        self.entry.lock().unwrap_or_else(|error| error.into_inner())
+    }
 }
 
 impl PostgresMeasurementRepository {
     pub fn new(pool: &PgPool) -> Self {
         Self {
             pool: pool.clone(),
-            rollups_ready: AtomicBool::new(false),
+            readiness: ReadinessCache::default(),
+            readiness_ttl: READINESS_TTL,
         }
     }
 
     /// Whether the one-time rollup backfill has completed, consulting the cached
-    /// flag first and otherwise the state row. A missing state row is treated as
-    /// "not ready", so an older database keeps the raw path.
+    /// answer while it is fresh and otherwise the state row.
     fn is_rollups_ready(&self) -> Result<bool, DomainError> {
-        if self.rollups_ready.load(Ordering::Relaxed) {
-            return Ok(true);
+        let now = Instant::now();
+        if let Some(ready) = self.readiness.get(now, self.readiness_ttl) {
+            return Ok(ready);
         }
+        let ready = self.read_backfilled()?;
+        self.readiness.store(now, ready);
+        Ok(ready)
+    }
+
+    /// `measurement_rollup_state.backfilled` straight from the row. A missing state
+    /// row is treated as "not ready", so an older database keeps the raw path.
+    fn read_backfilled(&self) -> Result<bool, DomainError> {
         let mut client = self
             .pool
             .get()
@@ -48,9 +104,7 @@ impl PostgresMeasurementRepository {
                 &[],
             )
             .map_err(|error| DomainError::Database(super::db_error(&error)))?;
-        let ready = row.is_some_and(|row| row.get::<_, bool>(0));
-        self.rollups_ready.store(ready, Ordering::Relaxed);
-        Ok(ready)
+        Ok(row.is_some_and(|row| row.get::<_, bool>(0)))
     }
 
     /// The source a bucket query should read: the rollup only once the backfill
@@ -1290,7 +1344,9 @@ impl MeasurementRepository for PostgresMeasurementRepository {
                 &[],
             )
             .map_err(|error| DomainError::Database(super::db_error(&error)))?;
-        self.rollups_ready.store(true, Ordering::Relaxed);
+        // Write through: the process that completed the backfill must switch to the
+        // rollups now, not after the next expiry.
+        self.readiness.store(Instant::now(), true);
         Ok(())
     }
 
@@ -3435,5 +3491,124 @@ mod tests {
 
     fn timestamp(seconds: i64) -> chrono::DateTime<Utc> {
         Utc.timestamp_opt(seconds, 0).single().unwrap()
+    }
+
+    /// The readiness answer is cached with an age, so a rebuild announced in the
+    /// database is honoured on a process that already served the old answer — the
+    /// exact case the previous `AtomicBool` made impossible.
+    #[test]
+    fn a_database_side_rebuild_is_noticed_once_the_cached_answer_expires() {
+        let TestRepo {
+            pool, _container, ..
+        } = test_repository();
+        // Long enough that the assertions below cannot race the expiry, short
+        // enough to keep the suite quick.
+        let repository = PostgresMeasurementRepository {
+            pool: pool.clone(),
+            readiness: super::ReadinessCache::default(),
+            readiness_ttl: std::time::Duration::from_millis(1000),
+        };
+
+        assert!(!repository.rollups_ready().unwrap());
+        repository.mark_rollups_ready().unwrap();
+        assert!(
+            repository.rollups_ready().unwrap(),
+            "the process that finished the backfill must switch over immediately"
+        );
+
+        // An operator now expresses a rebuild the way #76 defines it.
+        pool.get()
+            .unwrap()
+            .execute(
+                "UPDATE measurement_rollup_state SET backfilled = FALSE WHERE id = 1",
+                &[],
+            )
+            .unwrap();
+
+        assert!(
+            repository.rollups_ready().unwrap(),
+            "a fresh answer is still considered valid — this is the cache, not a bug"
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+
+        assert!(
+            !repository.rollups_ready().unwrap(),
+            "once the answer expires the same instance must see the rebuild"
+        );
+    }
+}
+
+#[cfg(test)]
+mod readiness_cache_tests {
+    use super::{READINESS_TTL, ReadinessCache};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_empty_cache_holds_no_answer() {
+        assert_eq!(
+            ReadinessCache::default().get(Instant::now(), READINESS_TTL),
+            None
+        );
+    }
+
+    #[test]
+    fn a_stored_answer_is_served_while_it_is_fresh() {
+        let cache = ReadinessCache::default();
+        let now = Instant::now();
+        cache.store(now, true);
+        assert_eq!(cache.get(now, READINESS_TTL), Some(true));
+        assert_eq!(
+            cache.get(
+                now + READINESS_TTL - Duration::from_millis(1),
+                READINESS_TTL
+            ),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn an_expired_answer_is_dropped_in_both_directions() {
+        let cache = ReadinessCache::default();
+        let now = Instant::now();
+        cache.store(now, true);
+        assert_eq!(cache.get(now + READINESS_TTL, READINESS_TTL), None);
+
+        // `false` expires too: a completed backfill must become visible without a
+        // restart on a process that had only ever seen `false`.
+        cache.store(now, false);
+        assert_eq!(cache.get(now, READINESS_TTL), Some(false));
+        assert_eq!(cache.get(now + READINESS_TTL, READINESS_TTL), None);
+    }
+
+    #[test]
+    fn a_zero_ttl_always_re_reads() {
+        let cache = ReadinessCache::default();
+        let now = Instant::now();
+        cache.store(now, true);
+        assert_eq!(cache.get(now, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn a_later_store_replaces_the_earlier_one() {
+        let cache = ReadinessCache::default();
+        let now = Instant::now();
+        cache.store(now, false);
+        cache.store(now, true);
+        assert_eq!(cache.get(now, READINESS_TTL), Some(true));
+    }
+
+    #[test]
+    fn an_older_observation_never_replaces_a_newer_one() {
+        let cache = ReadinessCache::default();
+        let now = Instant::now();
+        // A read that began before `mark_rollups_ready` and finished after it must
+        // not undo the write-through.
+        cache.store(now + Duration::from_millis(5), true);
+        cache.store(now, false);
+        assert_eq!(
+            cache.get(now + Duration::from_millis(5), READINESS_TTL),
+            Some(true)
+        );
     }
 }
