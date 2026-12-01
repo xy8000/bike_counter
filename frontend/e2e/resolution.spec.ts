@@ -35,6 +35,14 @@ function xAxisLabels(page: Page) {
   )
 }
 
+/// A tick of the week chart with day buckets: a bare weekday (`Mo`, `Mo.` in
+/// de-DE). The hourly form (`Mo 00:00`) and a calendar date (`30.11.`) both fail
+/// this — that is the regression #70 fixed, so the assertion pins the form.
+const isWeekdayTick = (label: string) => /^[A-Za-zÄÖÜäöüß]{2,3}\.?$/.test(label)
+/// A tick for day buckets outside the week view: `dd.MM.` and nothing else. The
+/// hourly form would render `dd.MM. HH:mm` and fail.
+const isDateTick = (label: string) => /^\d{1,2}\.\d{2}\.?$/.test(label)
+
 /// The effective bucket resolution the graphs API reports for a timeframe.
 async function apiResolution(
   page: Page,
@@ -50,7 +58,7 @@ async function apiResolution(
   return body.resolution
 }
 
-test('a daily-only station labels "This week" as 1-day buckets with date labels', async ({
+test('a daily-only station labels "This week" as 1-day buckets with weekday labels', async ({
   page,
 }) => {
   const stationId = await stationIdByName(page, 'Neutor')
@@ -66,31 +74,34 @@ test('a daily-only station labels "This week" as 1-day buckets with date labels'
     statsSection(page).getByText('1-day buckets · source provides daily values'),
   ).toBeVisible()
 
-  // The week axis renders weekday labels, never the misleading `Mo 00:00`
-  // hourly form. "This week" is the current calendar week, so a station whose
-  // data ends today only has one populated day in it — one tick is correct here;
-  // the many-bucket case is covered by the 30-day view below.
+  // Week view with day buckets draws one aligned weekday per day. "This week" is
+  // the current calendar week and the seeded series ends today, so only today is
+  // populated: exactly one tick is the correct rendering, and what must hold is
+  // its form — a bare weekday, never `Mo 00:00`.
   await expect
     .poll(async () => (await xAxisLabels(page).allTextContents()).filter((l) => l.trim()).length)
     .toBeGreaterThan(0)
-  const weekLabels = (await xAxisLabels(page).allTextContents()).map((label) => label.trim())
-  expect(weekLabels.filter(Boolean).every((label) => !label.includes(':'))).toBe(true)
-  expect(weekLabels).not.toContain('00:00')
+  const weekLabels = (await xAxisLabels(page).allTextContents())
+    .map((label) => label.trim())
+    .filter(Boolean)
+  expect(weekLabels.filter((label) => !isWeekdayTick(label))).toEqual([])
 
   // The 30-day window holds the whole seeded month of daily values, so the axis
-  // has many ticks: this is where "a whole axis, still without a time of day"
-  // is actually observable.
+  // has many ticks: this is where a full axis of date labels is observable.
   await page.goto(`/stations/${stationId}?timeframe=last_30_days`, {
     waitUntil: 'domcontentloaded',
   })
   await expect(page.getByRole('link', { name: 'Back to map' })).toBeVisible()
+  // The 30-day view's default level is already `Day`, so it is not clamped and
+  // carries no source hint — the plain bucket label is the right expectation.
+  await expect(statsSection(page).getByText('1-day buckets', { exact: true })).toBeVisible()
   await expect
     .poll(async () => (await xAxisLabels(page).allTextContents()).filter((l) => l.trim()).length)
     .toBeGreaterThan(1)
   const monthLabels = (await xAxisLabels(page).allTextContents())
     .map((label) => label.trim())
     .filter(Boolean)
-  expect(monthLabels.every((label) => !label.includes(':'))).toBe(true)
+  expect(monthLabels.filter((label) => !isDateTick(label))).toEqual([])
 })
 
 test('an hourly station still labels "This week" as 1-hour buckets', async ({ page }) => {
