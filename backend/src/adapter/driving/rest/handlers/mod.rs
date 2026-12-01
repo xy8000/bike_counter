@@ -48,6 +48,61 @@ use crate::core::domain::measurements::service_port::MeasurementServicePort;
 use crate::core::domain::opendata::service_port::OpenDataServicePort;
 use crate::core::domain::station_analytics::service_port::StationAnalyticsServicePort;
 
+/// Every core collaborator the REST driving adapter needs, bundled so that
+/// wiring a new read model is one more field here instead of one more
+/// positional argument at every call site.
+///
+/// Construction is always explicit (named fields): there is deliberately no
+/// `Default`, so adding a field breaks every builder — `main.rs` and the test
+/// harness — instead of silently defaulting a collaborator that then answers
+/// with the wrong (empty) service.
+///
+/// [`AppState`] carries the same collaborators as axum state. This type is the
+/// constructor-side bundle; collapsing the two is a separate change (see
+/// `plans/190_rest_services_struct_plan.md`).
+pub struct RestServices {
+    pub counting_station_service: Arc<dyn CountingStationServicePort + Send + Sync>,
+    pub channel_service: Arc<dyn ChannelServicePort + Send + Sync>,
+    pub measurement_service: Arc<dyn MeasurementServicePort + Send + Sync>,
+    pub data_source_service: Arc<dyn DataSourceServicePort + Send + Sync>,
+    pub job_service: Arc<dyn JobServicePort + Send + Sync>,
+    pub health_service: Arc<dyn HealthServicePort + Send + Sync>,
+    pub database_storage_service: Arc<dyn DatabaseStorageServicePort + Send + Sync>,
+    pub provider_health: Arc<ProviderHealthCache>,
+    pub persistent_state_service: Arc<dyn PersistentStateServicePort + Send + Sync>,
+    pub provider_message_service: Arc<dyn ProviderMessageServicePort + Send + Sync>,
+    pub station_analytics_service: Arc<dyn StationAnalyticsServicePort + Send + Sync>,
+    pub data_source_analytics_service: Arc<dyn DataSourceAnalyticsServicePort + Send + Sync>,
+    pub asset_service: Arc<dyn AssetServicePort>,
+    pub asset_storage: Arc<dyn AssetStorage>,
+    pub opendata_service: Arc<dyn OpenDataServicePort + Send + Sync>,
+    pub opendata_storage: Arc<dyn AssetStorage>,
+}
+
+impl From<RestServices> for AppState {
+    /// One field per collaborator; the two definitions are the same list.
+    fn from(services: RestServices) -> Self {
+        Self {
+            counting_station_service: services.counting_station_service,
+            channel_service: services.channel_service,
+            measurement_service: services.measurement_service,
+            data_source_service: services.data_source_service,
+            job_service: services.job_service,
+            health_service: services.health_service,
+            database_storage_service: services.database_storage_service,
+            provider_health: services.provider_health,
+            persistent_state_service: services.persistent_state_service,
+            provider_message_service: services.provider_message_service,
+            station_analytics_service: services.station_analytics_service,
+            data_source_analytics_service: services.data_source_analytics_service,
+            asset_service: services.asset_service,
+            asset_storage: services.asset_storage,
+            opendata_service: services.opendata_service,
+            opendata_storage: services.opendata_storage,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub counting_station_service: Arc<dyn CountingStationServicePort + Send + Sync>,

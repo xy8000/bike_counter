@@ -64,7 +64,7 @@ use crate::adapter::driving::bff::{
 };
 use crate::adapter::driving::rest::admin_auth::{AdminAuth, require_admin};
 use crate::adapter::driving::rest::dto::ErrorResponseDto;
-pub use crate::adapter::driving::rest::handlers::AppState;
+pub use crate::adapter::driving::rest::handlers::{AppState, RestServices};
 use crate::adapter::driving::rest::handlers::{
     cancel_job, clear_persistent_state, delete_persistent_state_entry, get_api_root,
     get_channel_by_id, get_counting_station_by_id, get_data_source_by_id, get_health_live,
@@ -83,21 +83,6 @@ use crate::adapter::driving::rest::handlers::{
     patch_counting_station, put_persistent_state_entry, reset_imported_until,
 };
 use crate::adapter::driving::rest::openapi::ApiDoc;
-use crate::core::application::provider_health_cache::ProviderHealthCache;
-use crate::core::domain::assets::asset_storage_port::AssetStorage;
-use crate::core::domain::assets::service_port::AssetServicePort;
-use crate::core::domain::channels::service_port::ChannelServicePort;
-use crate::core::domain::counting_stations::service_port::CountingStationServicePort;
-use crate::core::domain::data_source::service_port::DataSourceServicePort;
-use crate::core::domain::data_source::service_port::PersistentStateServicePort;
-use crate::core::domain::data_source::service_port::ProviderMessageServicePort;
-use crate::core::domain::data_source_analytics::DataSourceAnalyticsServicePort;
-use crate::core::domain::database_storage::service_port::DatabaseStorageServicePort;
-use crate::core::domain::health::service_port::HealthServicePort;
-use crate::core::domain::jobs::service_port::JobServicePort;
-use crate::core::domain::measurements::service_port::MeasurementServicePort;
-use crate::core::domain::opendata::service_port::OpenDataServicePort;
-use crate::core::domain::station_analytics::service_port::StationAnalyticsServicePort;
 
 /// Request-id header generated when absent and echoed on every response.
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
@@ -168,46 +153,17 @@ pub struct RestApiAdapter {
 }
 
 impl RestApiAdapter {
-    /// Pure dependency wiring: the adapter takes every backing core service.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        counting_station_service: Arc<dyn CountingStationServicePort + Send + Sync>,
-        channel_service: Arc<dyn ChannelServicePort + Send + Sync>,
-        measurement_service: Arc<dyn MeasurementServicePort + Send + Sync>,
-        data_source_service: Arc<dyn DataSourceServicePort + Send + Sync>,
-        job_service: Arc<dyn JobServicePort + Send + Sync>,
-        health_service: Arc<dyn HealthServicePort + Send + Sync>,
-        database_storage_service: Arc<dyn DatabaseStorageServicePort + Send + Sync>,
-        provider_health: Arc<ProviderHealthCache>,
-        persistent_state_service: Arc<dyn PersistentStateServicePort + Send + Sync>,
-        provider_message_service: Arc<dyn ProviderMessageServicePort + Send + Sync>,
-        station_analytics_service: Arc<dyn StationAnalyticsServicePort + Send + Sync>,
-        data_source_analytics_service: Arc<dyn DataSourceAnalyticsServicePort + Send + Sync>,
-        asset_service: Arc<dyn AssetServicePort>,
-        asset_storage: Arc<dyn AssetStorage>,
-        opendata_service: Arc<dyn OpenDataServicePort + Send + Sync>,
-        opendata_storage: Arc<dyn AssetStorage>,
-        config: RestApiConfig,
-    ) -> Self {
+    /// Wires the adapter to the backing core services under one HTTP policy.
+    ///
+    /// The collaborators arrive as a single [`RestServices`] bundle, so a new
+    /// read model extends that struct instead of this signature. `config` stays
+    /// a separate argument because it is not a collaborator: it is the
+    /// deployment's HTTP policy (admin token, concurrency limit) and the router
+    /// behaves differently without an admin token even though every service is
+    /// the same.
+    pub fn new(services: RestServices, config: RestApiConfig) -> Self {
         Self {
-            app_state: AppState {
-                counting_station_service,
-                channel_service,
-                measurement_service,
-                data_source_service,
-                job_service,
-                health_service,
-                database_storage_service,
-                provider_health,
-                persistent_state_service,
-                provider_message_service,
-                station_analytics_service,
-                data_source_analytics_service,
-                asset_service,
-                asset_storage,
-                opendata_service,
-                opendata_storage,
-            },
+            app_state: AppState::from(services),
             config,
         }
     }
