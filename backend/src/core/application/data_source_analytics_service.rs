@@ -3,12 +3,14 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
+use chrono::{DateTime, Datelike, TimeZone, Utc};
 use chrono_tz::Tz;
+use uuid::Uuid;
 
 use crate::core::domain::channels::repository_port::ChannelRepository;
 use crate::core::domain::counting_stations::counting_station::value_objects as station_vo;
 use crate::core::domain::counting_stations::repository_port::CountingStationRepository;
+use crate::core::domain::data_source::data_source::DataSource;
 use crate::core::domain::data_source::data_source::value_objects::Id as DataSourceId;
 use crate::core::domain::data_source::import_run::ImportRunPage;
 use crate::core::domain::data_source::import_run_port::DataImportRunRepository;
@@ -16,10 +18,11 @@ use crate::core::domain::data_source::provider_message::ProviderMessageSeverity;
 use crate::core::domain::data_source::provider_message_port::ProviderMessageStore;
 use crate::core::domain::data_source::repository_port::DataSourceRepository;
 use crate::core::domain::data_source_analytics::{
-    DataSourceAnalyticsServicePort, DataSourceDetail, DataSourceOverview,
+    DataSourceAnalyticsReadModelPort, DataSourceAnalyticsServicePort, DataSourceAnalyticsSnapshot,
+    DataSourceAnalyticsSnapshotStore, DataSourceDetail, DataSourceLastImport, DataSourceOverview,
+    DataSourceStations,
 };
 use crate::core::domain::error::DomainError;
-use crate::core::domain::measurements::measurement::value_objects as measurement_vo;
 use crate::core::domain::measurements::repository_port::MeasurementRepository;
 
 /// Aggregates per-data-source facts for the BFF data-sources pages.
@@ -30,6 +33,9 @@ pub struct DataSourceAnalyticsService {
     measurement_repository: Arc<dyn MeasurementRepository + Send + Sync>,
     import_run_repository: Arc<dyn DataImportRunRepository + Send + Sync>,
     provider_message_store: Arc<dyn ProviderMessageStore + Send + Sync>,
+    /// The persisted snapshot the detail payload is served from. The import job
+    /// fills it; this service is also its on-demand fallback writer.
+    snapshot_store: Arc<dyn DataSourceAnalyticsSnapshotStore + Send + Sync>,
 }
 
 impl DataSourceAnalyticsService {
@@ -41,6 +47,7 @@ impl DataSourceAnalyticsService {
         measurement_repository: Arc<dyn MeasurementRepository + Send + Sync>,
         import_run_repository: Arc<dyn DataImportRunRepository + Send + Sync>,
         provider_message_store: Arc<dyn ProviderMessageStore + Send + Sync>,
+        snapshot_store: Arc<dyn DataSourceAnalyticsSnapshotStore + Send + Sync>,
     ) -> Self {
         Self {
             data_source_repository,
@@ -49,6 +56,7 @@ impl DataSourceAnalyticsService {
             measurement_repository,
             import_run_repository,
             provider_message_store,
+            snapshot_store,
         }
     }
 
@@ -86,21 +94,103 @@ impl DataSourceAnalyticsService {
     }
 
     pub fn detail(&self, id: DataSourceId) -> Result<DataSourceDetail, DomainError> {
-        let data_source = self
-            .data_source_repository
+        let data_source = self.require_data_source(id)?;
+        let now = Utc::now();
+        // The aggregates only change when an import runs, so the common case is
+        // a primary-key read of the stored snapshot (issue #67). A source that
+        // was never preloaded — brand new, or its row was dropped — is computed
+        // once and stored, so the served numbers are never worse than the
+        // per-request computation this replaces.
+        let snapshot = match self.current_snapshot(id)? {
+            Some(snapshot) => snapshot,
+            None => self.compute_and_store(&data_source, now)?,
+        };
+        Ok(snapshot.into_detail(data_source, now))
+    }
+
+    /// The map slice: the source's name and every counting station it provides.
+    /// Its own request so the map does not wait for the aggregate payload.
+    pub fn stations(&self, id: DataSourceId) -> Result<DataSourceStations, DomainError> {
+        let data_source = self.require_data_source(id)?;
+        let stations = self
+            .counting_station_repository
+            .find_by_data_source_id(station_vo::DataSourceId(id.0))?;
+        Ok(DataSourceStations {
+            data_source_id: id.0,
+            name: data_source.name.0,
+            stations,
+        })
+    }
+
+    /// The newest run plus its live warning/error counters. Three indexed
+    /// lookups, which is what the page polls every 5 s while an import runs
+    /// instead of re-reading the whole detail payload.
+    pub fn last_import(
+        &self,
+        id: DataSourceId,
+    ) -> Result<Option<DataSourceLastImport>, DomainError> {
+        self.require_data_source(id)?;
+        let Some(run) = self.import_run_repository.latest_by_data_source(id)? else {
+            return Ok(None);
+        };
+        let (warnings, errors) = self.message_counts(id, &run)?;
+        Ok(Some(DataSourceLastImport {
+            run,
+            warnings,
+            errors,
+        }))
+    }
+
+    fn require_data_source(&self, id: DataSourceId) -> Result<DataSource, DomainError> {
+        self.data_source_repository
             .find_by_id(id)?
-            .ok_or(DomainError::NotFound(id.0))?;
+            .ok_or(DomainError::NotFound(id.0))
+    }
+
+    /// The stored snapshot when it may be served as-is.
+    fn current_snapshot(
+        &self,
+        id: DataSourceId,
+    ) -> Result<Option<DataSourceAnalyticsSnapshot>, DomainError> {
+        Ok(self
+            .snapshot_store
+            .find(id)?
+            .filter(DataSourceAnalyticsSnapshot::is_current))
+    }
+
+    /// Computes the snapshot and stores it. A failed store write is logged and
+    /// the computed payload is still served: the read model accelerates the
+    /// page, it must never make it unavailable (the numbers are unaffected).
+    fn compute_and_store(
+        &self,
+        data_source: &DataSource,
+        now: DateTime<Utc>,
+    ) -> Result<DataSourceAnalyticsSnapshot, DomainError> {
+        let snapshot = self.compute_snapshot(data_source, now)?;
+        if let Err(error) = self.snapshot_store.upsert(&snapshot) {
+            tracing::warn!(
+                "Could not store the analytics snapshot of data source {:?}: {error:?}",
+                data_source.id.0
+            );
+        }
+        Ok(snapshot)
+    }
+
+    /// The one computation of the per-source aggregates. It used to run on every
+    /// detail request; it now runs at the end of an import (or once as the
+    /// fallback), and produces exactly the numbers the request path produced.
+    fn compute_snapshot(
+        &self,
+        data_source: &DataSource,
+        now: DateTime<Utc>,
+    ) -> Result<DataSourceAnalyticsSnapshot, DomainError> {
+        let id = data_source.id;
         let source_id = station_vo::DataSourceId(id.0);
 
         let stations = self
             .counting_station_repository
             .find_by_data_source_id(source_id)?;
-        let channel_ids: Vec<measurement_vo::ChannelId> = self
-            .channel_repository
-            .channel_ids_by_data_source_id(source_id)?
-            .into_iter()
-            .map(|channel_id| measurement_vo::ChannelId(channel_id.0))
-            .collect();
+        let channel_count = self.channel_repository.count_by_data_source_id(source_id)?;
 
         // First/last data come from the persisted per-source measurement bounds
         // (maintained by the import flow), not from scanning the source's whole
@@ -114,7 +204,6 @@ impl DataSourceAnalyticsService {
             .first()
             .map(|station| station.timezone.0.clone())
             .unwrap_or_else(|| "UTC".to_string());
-        let now = Utc::now();
         // "Full current year coverage" needs to know that every local month of
         // the current year has at least one measurement. Instead of aggregating
         // the source's whole current-year history (slow for high-frequency
@@ -126,36 +215,45 @@ impl DataSourceAnalyticsService {
 
         let last_import = self.import_run_repository.latest_by_data_source(id)?;
         let (last_import_warnings, last_import_errors) = match &last_import {
-            Some(run) => (
-                self.provider_message_store.count_since(
-                    id,
-                    ProviderMessageSeverity::Warning,
-                    run.started_at,
-                )?,
-                self.provider_message_store.count_since(
-                    id,
-                    ProviderMessageSeverity::Error,
-                    run.started_at,
-                )?,
-            ),
+            Some(run) => self.message_counts(id, run)?,
             None => (0, 0),
         };
 
-        Ok(DataSourceDetail {
-            data_source,
+        Ok(DataSourceAnalyticsSnapshot {
+            data_source_id: id,
             station_count: stations.len(),
-            channel_count: channel_ids.len(),
-            stations,
+            channel_count,
             first_data_at,
             last_data_at,
-            has_historical: first_data_at.is_some_and(|first| now - first > Duration::days(365)),
-            has_real_time: last_data_at.is_some_and(|last| now - last < Duration::hours(24)),
             has_full_current_year: !month_presence.is_empty()
                 && month_presence.iter().all(|present| *present),
+            coverage_checked_until: Some(end_of_local_month(&timezone, now)),
             last_import,
             last_import_warnings,
             last_import_errors,
+            computed_at: now,
+            stale: false,
         })
+    }
+
+    /// WARNING/ERROR provider-message counters recorded since the run started.
+    fn message_counts(
+        &self,
+        id: DataSourceId,
+        run: &crate::core::domain::data_source::import_run::DataImportRun,
+    ) -> Result<(i64, i64), DomainError> {
+        Ok((
+            self.provider_message_store.count_since(
+                id,
+                ProviderMessageSeverity::Warning,
+                run.started_at,
+            )?,
+            self.provider_message_store.count_since(
+                id,
+                ProviderMessageSeverity::Error,
+                run.started_at,
+            )?,
+        ))
     }
 
     /// One newest-first page of an import-run history plus the total count and
@@ -203,6 +301,22 @@ fn current_year_month_windows(
         .collect()
 }
 
+/// The end of the local calendar month containing `now`, in UTC: the instant at
+/// which a stored "full current year coverage" answer stops covering the months
+/// the badge talks about.
+fn end_of_local_month(timezone: &str, now: DateTime<Utc>) -> DateTime<Utc> {
+    let tz: Tz = timezone.parse().unwrap_or(chrono_tz::UTC);
+    let local = now.with_timezone(&tz);
+    let (end_year, end_month) = if local.month() == 12 {
+        (local.year() + 1, 1)
+    } else {
+        (local.year(), local.month() + 1)
+    };
+    tz.with_ymd_and_hms(end_year, end_month, 1, 0, 0, 0)
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
 impl DataSourceAnalyticsServicePort for DataSourceAnalyticsService {
     fn overview(&self) -> Result<Vec<DataSourceOverview>, DomainError> {
         self.overview()
@@ -212,6 +326,14 @@ impl DataSourceAnalyticsServicePort for DataSourceAnalyticsService {
         self.detail(id)
     }
 
+    fn stations(&self, id: DataSourceId) -> Result<DataSourceStations, DomainError> {
+        self.stations(id)
+    }
+
+    fn last_import(&self, id: DataSourceId) -> Result<Option<DataSourceLastImport>, DomainError> {
+        self.last_import(id)
+    }
+
     fn imports_page(
         &self,
         id: DataSourceId,
@@ -219,6 +341,28 @@ impl DataSourceAnalyticsServicePort for DataSourceAnalyticsService {
         limit: usize,
     ) -> Result<ImportRunPage, DomainError> {
         self.imports_page(id, offset, limit)
+    }
+}
+
+impl DataSourceAnalyticsReadModelPort for DataSourceAnalyticsService {
+    fn preload(&self, id: DataSourceId, run_id: Uuid) -> Result<(), DomainError> {
+        // Idempotent per run: a second call for the same finalized run is a
+        // no-op, so a retried finalize step never recomputes the aggregates. A
+        // row the fallback stored while the run was still RUNNING is not
+        // final, so it is recomputed here.
+        if let Some(existing) = self.snapshot_store.find(id)?
+            && existing.is_current()
+            && existing.is_finalized_from(run_id)
+        {
+            return Ok(());
+        }
+        let data_source = self.require_data_source(id)?;
+        self.compute_and_store(&data_source, Utc::now())?;
+        Ok(())
+    }
+
+    fn invalidate(&self, id: DataSourceId) -> Result<(), DomainError> {
+        self.snapshot_store.mark_stale(id)
     }
 }
 
@@ -232,6 +376,7 @@ mod tests {
 
     use super::{
         DataSourceAnalyticsService, DataSourceAnalyticsServicePort, current_year_month_windows,
+        end_of_local_month,
     };
     use crate::core::domain::channels::channel::{Channel, value_objects as channel_vo};
     use crate::core::domain::channels::repository_port::ChannelRepository;
@@ -246,6 +391,10 @@ mod tests {
     use crate::core::domain::data_source::provider_message::ProviderMessageSeverity;
     use crate::core::domain::data_source::provider_message_port::ProviderMessageStore;
     use crate::core::domain::data_source::repository_port::DataSourceRepository;
+    use crate::core::domain::data_source_analytics::{
+        DataSourceAnalyticsReadModelPort, DataSourceAnalyticsSnapshot,
+        DataSourceAnalyticsSnapshotStore,
+    };
     use crate::core::domain::error::DomainError;
     use crate::core::domain::measurements::measurement::Measurement;
     use crate::core::domain::measurements::measurement::value_objects as measurement_vo;
@@ -308,6 +457,15 @@ mod tests {
     #[derive(Default)]
     struct MemoryCountingStationRepository {
         stations: Mutex<Vec<CountingStation>>,
+        /// How often `find_by_data_source_id` was called: the fallback path must
+        /// compute exactly once, and a served snapshot must not list stations.
+        find_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MemoryCountingStationRepository {
+        fn find_calls(&self) -> usize {
+            self.find_calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
     }
 
     impl CountingStationRepository for MemoryCountingStationRepository {
@@ -328,6 +486,22 @@ mod tests {
 
         fn find_all(&self) -> Result<Vec<CountingStation>, DomainError> {
             Ok(self.stations.lock().unwrap().clone())
+        }
+
+        fn find_by_data_source_id(
+            &self,
+            data_source_id: station_vo::DataSourceId,
+        ) -> Result<Vec<CountingStation>, DomainError> {
+            self.find_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self
+                .stations
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|station| station.data_source_id == Some(data_source_id))
+                .cloned()
+                .collect())
         }
 
         fn find_by_external_datasource_id(
@@ -719,6 +893,60 @@ mod tests {
         }
     }
 
+    /// In-memory snapshot store double. It counts writes so a test can prove the
+    /// fallback stores once and the second read reuses the row.
+    #[derive(Default)]
+    struct MemorySnapshotStore {
+        snapshots: Mutex<HashMap<Uuid, DataSourceAnalyticsSnapshot>>,
+        upserts: Mutex<usize>,
+        fail_upsert: bool,
+    }
+
+    impl MemorySnapshotStore {
+        fn fail_upsert() -> Self {
+            Self {
+                fail_upsert: true,
+                ..Self::default()
+            }
+        }
+
+        fn snapshot(&self, id: Uuid) -> Option<DataSourceAnalyticsSnapshot> {
+            self.snapshots.lock().unwrap().get(&id).cloned()
+        }
+
+        fn upserts(&self) -> usize {
+            *self.upserts.lock().unwrap()
+        }
+    }
+
+    impl DataSourceAnalyticsSnapshotStore for MemorySnapshotStore {
+        fn find(
+            &self,
+            id: DataSourceId,
+        ) -> Result<Option<DataSourceAnalyticsSnapshot>, DomainError> {
+            Ok(self.snapshots.lock().unwrap().get(&id.0).cloned())
+        }
+
+        fn upsert(&self, snapshot: &DataSourceAnalyticsSnapshot) -> Result<(), DomainError> {
+            if self.fail_upsert {
+                return Err(DomainError::Database("upsert failed".to_string()));
+            }
+            *self.upserts.lock().unwrap() += 1;
+            self.snapshots
+                .lock()
+                .unwrap()
+                .insert(snapshot.data_source_id.0, snapshot.clone());
+            Ok(())
+        }
+
+        fn mark_stale(&self, id: DataSourceId) -> Result<(), DomainError> {
+            if let Some(snapshot) = self.snapshots.lock().unwrap().get_mut(&id.0) {
+                snapshot.stale = true;
+            }
+            Ok(())
+        }
+    }
+
     // -- Helpers ---------------------------------------------------------------
 
     fn source(_id: u128, name: &str) -> DataSource {
@@ -761,6 +989,29 @@ mod tests {
         runs: MemoryImportRunRepository,
         messages: MemoryProviderMessageStore,
     ) -> DataSourceAnalyticsService {
+        service_with_store(
+            data_sources,
+            stations,
+            channels,
+            measurements,
+            runs,
+            messages,
+            MemorySnapshotStore::default(),
+        )
+    }
+
+    /// A service wired to an explicit snapshot store, so a test can inspect what
+    /// the read model contains (and whether a read recomputed it).
+    #[allow(clippy::too_many_arguments)]
+    fn service_with_store(
+        data_sources: MemoryDataSourceRepository,
+        stations: MemoryCountingStationRepository,
+        channels: MemoryChannelRepository,
+        measurements: MemoryMeasurementRepository,
+        runs: MemoryImportRunRepository,
+        messages: MemoryProviderMessageStore,
+        store: MemorySnapshotStore,
+    ) -> DataSourceAnalyticsService {
         DataSourceAnalyticsService::new(
             Arc::new(data_sources),
             Arc::new(stations),
@@ -768,6 +1019,7 @@ mod tests {
             Arc::new(measurements),
             Arc::new(runs),
             Arc::new(messages),
+            Arc::new(store),
         )
     }
 
@@ -1092,5 +1344,322 @@ mod tests {
         let stored = data_sources.find_by_id(ds.id).unwrap().unwrap();
         assert_eq!(stored.first_measurement_at, None);
         assert_eq!(stored.last_measurement_at, None);
+    }
+
+    // -- Read model (issue #67) ------------------------------------------------
+
+    /// Everything a read-model test needs: a populated source, a finished run
+    /// and handles to the doubles that record what the service touched.
+    struct ReadModelFixture {
+        service: DataSourceAnalyticsService,
+        store: Arc<MemorySnapshotStore>,
+        stations: Arc<MemoryCountingStationRepository>,
+        data_source_id: DataSourceId,
+        run_id: Uuid,
+    }
+
+    fn read_model_fixture() -> ReadModelFixture {
+        let now = Utc::now();
+        let data_sources = MemoryDataSourceRepository::default();
+        let mut ds = source(1, "Münster");
+        ds.first_measurement_at = Some(now - Duration::days(600));
+        ds.last_measurement_at = Some(now - Duration::hours(2));
+        let data_source_id = ds.id;
+        data_sources.upsert(ds.clone()).unwrap();
+
+        let stations = Arc::new(MemoryCountingStationRepository::default());
+        stations.save(station(ds.id.0, 0x10, "A")).unwrap();
+        stations.save(station(ds.id.0, 0x11, "B")).unwrap();
+
+        let channels = MemoryChannelRepository::default();
+        channels.set_station_source(Uuid::from_u128(0x10), ds.id.0);
+        channels.set_station_source(Uuid::from_u128(0x11), ds.id.0);
+        channels.save(channel(0x20, Uuid::from_u128(0x10))).unwrap();
+        channels.save(channel(0x21, Uuid::from_u128(0x11))).unwrap();
+
+        let elapsed = now.with_timezone(&chrono_tz::Europe::Berlin).month() as usize;
+        let measurements = MemoryMeasurementRepository::default();
+        measurements
+            .windows_present
+            .lock()
+            .unwrap()
+            .extend(std::iter::repeat_n(true, elapsed));
+
+        let messages = MemoryProviderMessageStore::default();
+        *messages.warnings_since.lock().unwrap() = 3;
+        *messages.errors_since.lock().unwrap() = 2;
+
+        let runs = MemoryImportRunRepository::default();
+        let started_at = now - Duration::minutes(30);
+        let mut run = DataImportRun::start(Uuid::new_v4(), ds.id, None, started_at);
+        run.status = ImportRunStatus::Finished;
+        run.finished_at = Some(started_at + Duration::minutes(5));
+        run.facts = crate::core::domain::data_source::import_run::ImportRunFacts {
+            added_measurements: 10,
+            added_stations: 2,
+            warning_count: 3,
+            error_count: 2,
+        };
+        runs.insert(&run).unwrap();
+
+        let store = Arc::new(MemorySnapshotStore::default());
+        let service = DataSourceAnalyticsService::new(
+            Arc::new(data_sources),
+            stations.clone(),
+            Arc::new(channels),
+            Arc::new(measurements),
+            Arc::new(runs),
+            Arc::new(messages),
+            store.clone(),
+        );
+        ReadModelFixture {
+            service,
+            store,
+            stations,
+            data_source_id,
+            run_id: run.id,
+        }
+    }
+
+    /// Every field of the payload except the computation time (which is `now`
+    /// for the fallback and the stored instant for a served row).
+    fn assert_same_payload(
+        on_demand: &crate::core::domain::data_source_analytics::DataSourceDetail,
+        stored: &crate::core::domain::data_source_analytics::DataSourceDetail,
+    ) {
+        assert_eq!(on_demand.data_source.id, stored.data_source.id);
+        assert_eq!(on_demand.station_count, stored.station_count);
+        assert_eq!(on_demand.channel_count, stored.channel_count);
+        assert_eq!(on_demand.first_data_at, stored.first_data_at);
+        assert_eq!(on_demand.last_data_at, stored.last_data_at);
+        assert_eq!(on_demand.has_historical, stored.has_historical);
+        assert_eq!(on_demand.has_real_time, stored.has_real_time);
+        assert_eq!(
+            on_demand.has_full_current_year,
+            stored.has_full_current_year
+        );
+        assert_eq!(
+            on_demand.last_import.as_ref().map(|run| run.id),
+            stored.last_import.as_ref().map(|run| run.id)
+        );
+        assert_eq!(on_demand.last_import_warnings, stored.last_import_warnings);
+        assert_eq!(on_demand.last_import_errors, stored.last_import_errors);
+    }
+
+    #[test]
+    fn the_stored_snapshot_serves_the_same_numbers_as_the_on_demand_path() {
+        let fixture = read_model_fixture();
+
+        // First read: no row yet, so the service computes and stores it.
+        let on_demand = fixture.service.detail(fixture.data_source_id).unwrap();
+        assert_eq!(fixture.store.upserts(), 1, "the fallback stores the row");
+        let stored_row = fixture
+            .store
+            .snapshot(fixture.data_source_id.0)
+            .expect("the fallback stored a row");
+        assert!(stored_row.is_finalized_from(fixture.run_id));
+
+        // Second read: served from the stored row, without touching the
+        // station/channel/measurement repositories again.
+        let stored = fixture.service.detail(fixture.data_source_id).unwrap();
+        assert_same_payload(&on_demand, &stored);
+        assert_eq!(fixture.store.upserts(), 1, "a served row is not rewritten");
+        assert_eq!(
+            fixture.stations.find_calls(),
+            1,
+            "the stored path must not list the stations again"
+        );
+        assert_eq!(on_demand.station_count, 2);
+        assert_eq!(on_demand.channel_count, 2);
+        assert_eq!(on_demand.last_import_warnings, 3);
+        assert_eq!(on_demand.last_import_errors, 2);
+        assert!(on_demand.has_full_current_year);
+    }
+
+    #[test]
+    fn a_stale_row_is_recomputed_and_replaces_the_snapshot() {
+        let fixture = read_model_fixture();
+        fixture.service.detail(fixture.data_source_id).unwrap();
+        assert_eq!(fixture.stations.find_calls(), 1);
+
+        // A failed import invalidates the row without touching its numbers.
+        DataSourceAnalyticsReadModelPort::invalidate(&fixture.service, fixture.data_source_id)
+            .unwrap();
+        let stale = fixture
+            .store
+            .snapshot(fixture.data_source_id.0)
+            .expect("the row is kept");
+        assert!(stale.stale, "the stored row is only marked stale");
+
+        // The next read recomputes and stores a fresh row.
+        let detail = fixture.service.detail(fixture.data_source_id).unwrap();
+        assert_eq!(fixture.stations.find_calls(), 2);
+        assert_eq!(fixture.store.upserts(), 2);
+        assert!(
+            !fixture
+                .store
+                .snapshot(fixture.data_source_id.0)
+                .unwrap()
+                .stale
+        );
+        assert_eq!(detail.station_count, 2);
+    }
+
+    #[test]
+    fn a_failed_store_write_still_serves_the_computed_payload() {
+        let store = Arc::new(MemorySnapshotStore::fail_upsert());
+        let data_sources = MemoryDataSourceRepository::default();
+        let ds = source(1, "Münster");
+        data_sources.upsert(ds.clone()).unwrap();
+        let stations = MemoryCountingStationRepository::default();
+        stations.save(station(ds.id.0, 0x10, "A")).unwrap();
+        let service = DataSourceAnalyticsService::new(
+            Arc::new(data_sources),
+            Arc::new(stations),
+            Arc::new(MemoryChannelRepository::default()),
+            Arc::new(MemoryMeasurementRepository::default()),
+            Arc::new(MemoryImportRunRepository::default()),
+            Arc::new(MemoryProviderMessageStore::default()),
+            store,
+        );
+
+        let detail = service.detail(ds.id).unwrap();
+        assert_eq!(detail.station_count, 1, "the numbers are still served");
+    }
+
+    #[test]
+    fn preload_is_idempotent_per_run() {
+        let fixture = read_model_fixture();
+        DataSourceAnalyticsReadModelPort::preload(
+            &fixture.service,
+            fixture.data_source_id,
+            fixture.run_id,
+        )
+        .unwrap();
+        assert_eq!(fixture.store.upserts(), 1);
+        assert!(
+            fixture
+                .store
+                .snapshot(fixture.data_source_id.0)
+                .unwrap()
+                .is_finalized_from(fixture.run_id)
+        );
+
+        // A second call for the same finalized run must not recompute.
+        DataSourceAnalyticsReadModelPort::preload(
+            &fixture.service,
+            fixture.data_source_id,
+            fixture.run_id,
+        )
+        .unwrap();
+        assert_eq!(fixture.store.upserts(), 1);
+        assert_eq!(fixture.stations.find_calls(), 1);
+    }
+
+    #[test]
+    fn preload_recomputes_a_row_stored_while_the_run_was_still_running() {
+        let fixture = read_model_fixture();
+        fixture.service.detail(fixture.data_source_id).unwrap();
+        // The fallback read happened mid-run: the stored row carries the run in
+        // its RUNNING state, so it is not the final numbers of that run.
+        {
+            let mut snapshots = fixture.store.snapshots.lock().unwrap();
+            snapshots
+                .get_mut(&fixture.data_source_id.0)
+                .unwrap()
+                .last_import
+                .as_mut()
+                .unwrap()
+                .status = ImportRunStatus::Running;
+        }
+
+        DataSourceAnalyticsReadModelPort::preload(
+            &fixture.service,
+            fixture.data_source_id,
+            fixture.run_id,
+        )
+        .unwrap();
+
+        assert_eq!(fixture.store.upserts(), 2, "the row was recomputed");
+        assert_eq!(
+            fixture
+                .store
+                .snapshot(fixture.data_source_id.0)
+                .unwrap()
+                .last_import
+                .unwrap()
+                .status,
+            ImportRunStatus::Finished
+        );
+    }
+
+    #[test]
+    fn stations_returns_the_name_and_rows_of_the_source() {
+        let fixture = read_model_fixture();
+        let slice = fixture.service.stations(fixture.data_source_id).unwrap();
+        assert_eq!(slice.name, "Münster");
+        assert_eq!(slice.data_source_id, fixture.data_source_id.0);
+        assert_eq!(slice.stations.len(), 2);
+    }
+
+    #[test]
+    fn stations_of_an_unknown_source_is_not_found() {
+        let fixture = read_model_fixture();
+        assert!(matches!(
+            fixture
+                .service
+                .stations(DataSourceId(Uuid::from_u128(0x99))),
+            Err(DomainError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn last_import_reports_the_run_and_its_live_counters() {
+        let fixture = read_model_fixture();
+        let status = fixture
+            .service
+            .last_import(fixture.data_source_id)
+            .unwrap()
+            .expect("the fixture has a run");
+        assert_eq!(status.run.id, fixture.run_id);
+        assert_eq!(status.warnings, 3);
+        assert_eq!(status.errors, 2);
+        // The status endpoint does not need the stored aggregates at all.
+        assert_eq!(fixture.stations.find_calls(), 0);
+    }
+
+    #[test]
+    fn last_import_of_a_never_imported_source_is_none() {
+        let data_sources = MemoryDataSourceRepository::default();
+        let ds = source(1, "Münster");
+        data_sources.upsert(ds.clone()).unwrap();
+        let service = service(
+            data_sources,
+            MemoryCountingStationRepository::default(),
+            MemoryChannelRepository::default(),
+            MemoryMeasurementRepository::default(),
+            MemoryImportRunRepository::default(),
+            MemoryProviderMessageStore::default(),
+        );
+        assert!(service.last_import(ds.id).unwrap().is_none());
+        assert!(matches!(
+            service.last_import(DataSourceId(Uuid::from_u128(0x99))),
+            Err(DomainError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn the_month_end_of_the_coverage_claim_is_the_end_of_the_local_month() {
+        let now = DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let until = end_of_local_month("Europe/Berlin", now);
+        assert_eq!(
+            until,
+            DateTime::parse_from_rfc3339("2026-12-31T23:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+            "December's coverage claim ends with the local year"
+        );
     }
 }

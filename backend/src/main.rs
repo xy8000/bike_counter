@@ -10,7 +10,8 @@ use crate::adapter::driven::data_provider_factory::DataProviderFactoryImpl;
 use crate::adapter::driven::opendata_file_generator::OpendataFileGenerator;
 use crate::adapter::driven::postgres::{
     PostgresAssetRepository, PostgresChannelRepository, PostgresCountingStationRepository,
-    PostgresDataSourceRepository, PostgresDatabaseStorageRepository, PostgresHealthCheck,
+    PostgresDataSourceAnalyticsRepository, PostgresDataSourceRepository,
+    PostgresDatabaseStorageRepository, PostgresHealthCheck,
     PostgresImportRunRepository, PostgresJobRepository, PostgresMeasurementRepository,
     PostgresOpenDataFileRepository, PostgresOpenDataMeasurementReader,
     PostgresPersistentStateRepository, PostgresProviderMessageRepository, create_pool_with,
@@ -271,6 +272,20 @@ fn main() {
         )
         .with_asset_service(asset_service.clone()),
     );
+
+    // Per-data-source analytics backing the BFF data-sources pages. It owns the
+    // stored aggregates (read model) and is both the page's reader and the
+    // import job's preload hook, so it is built before the job.
+    let data_source_analytics_service = Arc::new(DataSourceAnalyticsService::new(
+        data_source_repo.clone(),
+        counting_station_repo.clone(),
+        channel_repo.clone(),
+        measurement_repo.clone(),
+        import_run_repo.clone(),
+        provider_message_repo.clone(),
+        Arc::new(PostgresDataSourceAnalyticsRepository::new(&pool)),
+    ));
+
     let data_source_update_service = Arc::new(
         DataSourceUpdateService::new(
             job_repo.clone(),
@@ -281,7 +296,8 @@ fn main() {
             startup.data_source_runtimes,
             instance_id,
         )
-        .with_provider_message_store(provider_message_repo.clone()),
+        .with_provider_message_store(provider_message_repo.clone())
+        .with_read_model(data_source_analytics_service.clone()),
     );
 
     // All station analytics backing the BFF read endpoints (sidebar/search
@@ -293,16 +309,6 @@ fn main() {
         measurement_repo.clone(),
         job_repo.clone(),
         data_source_repo.clone(),
-    ));
-
-    // Per-data-source analytics backing the BFF data-sources pages.
-    let data_source_analytics_service = Arc::new(DataSourceAnalyticsService::new(
-        data_source_repo.clone(),
-        counting_station_repo.clone(),
-        channel_repo.clone(),
-        measurement_repo.clone(),
-        import_run_repo.clone(),
-        provider_message_repo.clone(),
     ));
 
     // Scheduled cleanup of orphaned objects in the asset storage bucket.

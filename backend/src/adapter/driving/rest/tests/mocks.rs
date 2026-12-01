@@ -51,7 +51,8 @@ use crate::core::domain::data_source::provider_message::{
 use crate::core::domain::data_source::provider_message_port::ProviderMessageStore;
 use crate::core::domain::data_source::repository_port::DataSourceRepository;
 use crate::core::domain::data_source_analytics::{
-    DataSourceAnalyticsServicePort, DataSourceDetail, DataSourceOverview,
+    DataSourceAnalyticsServicePort, DataSourceDetail, DataSourceLastImport, DataSourceOverview,
+    DataSourceStations,
 };
 use crate::core::domain::database_storage::model::DatabaseFootprint;
 use crate::core::domain::database_storage::repository_port::StorageFootprintReader;
@@ -586,6 +587,29 @@ impl DataSourceAnalyticsServicePort for MockDataSourceAnalyticsService {
             .data_source_repository
             .find_by_id(id)?
             .ok_or(DomainError::NotFound(id.0))?;
+        Ok(DataSourceDetail {
+            data_source,
+            station_count: 1,
+            channel_count: 1,
+            first_data_at: None,
+            last_data_at: None,
+            has_historical: false,
+            has_real_time: false,
+            has_full_current_year: false,
+            last_import: None,
+            last_import_warnings: 0,
+            last_import_errors: 0,
+            aggregates_computed_at: DateTime::parse_from_rfc3339("2026-09-03T08:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+        })
+    }
+
+    fn stations(&self, id: data_source_vo::Id) -> Result<DataSourceStations, DomainError> {
+        let data_source = self
+            .data_source_repository
+            .find_by_id(id)?
+            .ok_or(DomainError::NotFound(id.0))?;
         let station = CountingStation {
             id: station_vo::Id(Uuid::new_v4()),
             name: station_vo::Name(format!("{} station", data_source.name.0)),
@@ -601,20 +625,29 @@ impl DataSourceAnalyticsServicePort for MockDataSourceAnalyticsService {
             image_sha256: None,
             status: station_vo::Status::Active,
         };
-        Ok(DataSourceDetail {
-            data_source,
-            station_count: 1,
-            channel_count: 1,
+        Ok(DataSourceStations {
+            data_source_id: id.0,
+            name: data_source.name.0,
             stations: vec![station],
-            first_data_at: None,
-            last_data_at: None,
-            has_historical: false,
-            has_real_time: false,
-            has_full_current_year: false,
-            last_import: None,
-            last_import_warnings: 0,
-            last_import_errors: 0,
         })
+    }
+
+    fn last_import(
+        &self,
+        id: data_source_vo::Id,
+    ) -> Result<Option<DataSourceLastImport>, DomainError> {
+        if self.data_source_repository.find_by_id(id)?.is_none() {
+            return Err(DomainError::NotFound(id.0));
+        }
+        Ok(self
+            .import_runs()
+            .into_iter()
+            .next()
+            .map(|run| DataSourceLastImport {
+                warnings: run.facts.warning_count,
+                errors: run.facts.error_count,
+                run,
+            }))
     }
 
     fn imports_page(

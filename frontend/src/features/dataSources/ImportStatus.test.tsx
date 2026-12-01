@@ -11,7 +11,6 @@ function fullDetail(overrides: Partial<DataSourceDetail>): DataSourceDetail {
     image_url: '',
     station_count: 1,
     channel_count: 2,
-    stations: [],
     last_updated_at: null,
     imported_until: null,
     first_data_at: null,
@@ -20,6 +19,7 @@ function fullDetail(overrides: Partial<DataSourceDetail>): DataSourceDetail {
     has_real_time: true,
     has_full_current_year: true,
     last_import: null,
+    aggregates_computed_at: '2026-01-01T00:00:00Z',
     ...overrides,
   }
 }

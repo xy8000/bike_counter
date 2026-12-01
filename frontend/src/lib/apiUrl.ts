@@ -72,6 +72,8 @@ const BFF_ROUTE_ALLOWLIST: readonly RegExp[] = [
   new RegExp(`^/api/bff/assets/${SEGMENT_SOURCE}/content$`),
   /^\/api\/bff\/data-sources$/,
   new RegExp(`^/api/bff/data-sources/${SEGMENT_SOURCE}$`),
+  new RegExp(`^/api/bff/data-sources/${SEGMENT_SOURCE}/stations$`),
+  new RegExp(`^/api/bff/data-sources/${SEGMENT_SOURCE}/status$`),
   new RegExp(`^/api/bff/data-sources/${SEGMENT_SOURCE}/imports$`),
 ]
 

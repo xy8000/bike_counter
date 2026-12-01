@@ -2,7 +2,8 @@ use utoipa::OpenApi;
 
 use crate::adapter::driving::bff::{
     __path_get_bff_asset_content, __path_get_bff_data_source_detail,
-    __path_get_bff_data_source_imports, __path_get_bff_data_sources,
+    __path_get_bff_data_source_imports, __path_get_bff_data_source_stations,
+    __path_get_bff_data_source_status, __path_get_bff_data_sources,
     __path_get_bff_database_storage, __path_get_bff_global_summary,
     __path_get_bff_station_detail_graphs, __path_get_bff_station_detail_monthly,
     __path_get_bff_station_detail_overview, __path_get_bff_station_detail_page,
@@ -57,6 +58,8 @@ use crate::adapter::driving::rest::handlers::{
         list_bff_stations,
         get_bff_data_sources,
         get_bff_data_source_detail,
+        get_bff_data_source_stations,
+        get_bff_data_source_status,
         get_bff_data_source_imports,
         get_bff_stations_sidebar,
         get_bff_stations_sidebar_stats,

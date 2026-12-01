@@ -226,6 +226,25 @@ impl ChannelRepository for PostgresChannelRepository {
             .map(|row| value_objects::Id(row.get::<_, uuid::Uuid>(0)))
             .collect())
     }
+
+    fn count_by_data_source_id(
+        &self,
+        data_source_id: crate::core::domain::counting_stations::counting_station::value_objects::DataSourceId,
+    ) -> Result<usize, DomainError> {
+        let mut client = self
+            .pool
+            .get()
+            .map_err(|error| DomainError::Database(super::db_error(&error)))?;
+        let row = client
+            .query_one(
+                "SELECT count(*)::bigint FROM channels c \
+                 JOIN counting_stations s ON c.counting_station_id = s.id \
+                 WHERE s.data_source_id = $1",
+                &[&data_source_id.0],
+            )
+            .map_err(|error| DomainError::Database(super::db_error(&error)))?;
+        Ok(row.get::<_, i64>(0) as usize)
+    }
 }
 
 /// Escapes `LIKE`/`ILIKE` wildcards in a user-supplied substring so it is

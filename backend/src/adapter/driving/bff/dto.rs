@@ -1045,6 +1045,11 @@ fn import_page_links(
 }
 
 /// The detail payload of one data source (`GET /api/bff/data-sources/{id}`).
+///
+/// The aggregates are served from the stored read model the import job fills,
+/// so this response is a primary-key read — the map stations live on their own
+/// endpoint (`/api/bff/data-sources/{id}/stations`) so the page can paint them
+/// without waiting for this payload.
 #[derive(Debug, Clone, Serialize, ToSchema, PartialEq)]
 pub struct BffDataSourceDetailDto {
     #[schema(example = "7d43a9d2-4f6e-4c0a-b0e5-1f2d4a8b0c3e")]
@@ -1061,8 +1066,6 @@ pub struct BffDataSourceDetailDto {
     pub station_count: usize,
     #[schema(example = 10)]
     pub channel_count: usize,
-    /// The positioned counting stations of the data source (map markers).
-    pub stations: Vec<StationMapDto>,
     #[schema(example = "2026-09-03T08:00:00Z")]
     pub last_updated_at: Option<DateTime<Utc>>,
     /// The incremental import watermark: everything on/before this timestamp has
@@ -1081,5 +1084,37 @@ pub struct BffDataSourceDetailDto {
     pub has_real_time: bool,
     #[schema(example = false)]
     pub has_full_current_year: bool,
+    /// The newest per-source import run, as of the computation. This is the run
+    /// the aggregates were computed from.
+    pub last_import: Option<BffDataSourceImportDto>,
+    /// When the aggregates were computed (the stored read model row). The
+    /// numbers only change when an import runs, so this is what the "as of"
+    /// label shows rather than the request time.
+    #[schema(example = "2026-09-03T08:00:05Z")]
+    pub aggregates_computed_at: DateTime<Utc>,
+}
+
+/// The map slice of a data source (`GET /api/bff/data-sources/{id}/stations`).
+/// Split from the detail payload so the map renders without waiting for the
+/// aggregates.
+#[derive(Debug, Clone, Serialize, ToSchema, PartialEq)]
+pub struct BffDataSourceStationsDto {
+    #[schema(example = "7d43a9d2-4f6e-4c0a-b0e5-1f2d4a8b0c3e")]
+    pub id: Uuid,
+    /// The source's name (the map's accessible label).
+    #[schema(example = "Münster")]
+    pub name: String,
+    /// The positioned counting stations of the data source (map markers).
+    pub stations: Vec<StationMapDto>,
+}
+
+/// The live run view of a data source
+/// (`GET /api/bff/data-sources/{id}/status`): the newest run plus its
+/// warning/error counters, polled every 5 s while an import is running instead
+/// of re-reading the aggregate payload.
+#[derive(Debug, Clone, Serialize, ToSchema, PartialEq)]
+pub struct BffDataSourceStatusDto {
+    #[schema(example = "7d43a9d2-4f6e-4c0a-b0e5-1f2d4a8b0c3e")]
+    pub id: Uuid,
     pub last_import: Option<BffDataSourceImportDto>,
 }
