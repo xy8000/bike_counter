@@ -1,6 +1,6 @@
 # 191 — Fix the SonarCloud findings from issue #84
 
-Status: implemented
+Status: merged as `d9ef219` (#86)
 
 ## Context
 

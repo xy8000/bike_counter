@@ -1,6 +1,6 @@
 # 185 - Resolution-width fill: one-time work in the rollup job, not the bounds upsert
 
-Status: implemented
+Status: merged as `f839fb5` (#76)
 
 ## Problem
 

@@ -1,6 +1,6 @@
 # 188 — Rollup readiness must not be cached forever
 
-Status: implemented
+Status: merged as `67f367d` (#79)
 
 ## Problem
 

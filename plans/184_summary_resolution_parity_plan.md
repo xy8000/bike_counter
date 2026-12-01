@@ -1,6 +1,6 @@
 # 184 - Summary resolution parity: the settings dialog knows the selection's width
 
-Status: implemented
+Status: merged as `5c17ec2` (#75)
 
 ## Problem
 

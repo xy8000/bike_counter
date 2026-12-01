@@ -1,6 +1,6 @@
 # 186 - Database storage footprint in the header info dialog
 
-Status: implemented
+Status: merged as `a4dd716` (#81)
 
 ## Problem
 
