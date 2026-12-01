@@ -1423,6 +1423,10 @@ impl MeasurementRepository for PostgresMeasurementRepository {
         // the channel's coarsest native bucket width (the daily-only sources must
         // not be labelled hourly); `GREATEST` ignores NULLs, so a merge also
         // upgrades a row still missing its width.
+        //
+        // A pure upsert: the one-time fill of widths that predate the column is
+        // the rollup job's backfill phase (`fill_resolution_widths`), never part
+        // of this steady-state statement.
         transaction
             .execute(
                 "INSERT INTO measurement_channel_bounds \
@@ -1439,34 +1443,69 @@ impl MeasurementRepository for PostgresMeasurementRepository {
             )
             .map_err(|error| DomainError::Database(super::db_error(&error)))?;
 
-        // Upgrade path: the width column is new, so already-built bounds rows keep
-        // `NULL` until a refresh reaches their channel. Fill them once from the
-        // daily rollup (which carries the per-row widths and is already built)
-        // instead of scanning `measurements`; the cheap existence probe keeps the
-        // aggregate off the steady-state path.
-        let missing_widths: bool = transaction
-            .query_one(
-                "SELECT EXISTS (SELECT 1 FROM measurement_channel_bounds WHERE resolution_seconds IS NULL)",
-                &[],
-            )
-            .map_err(|error| DomainError::Database(super::db_error(&error)))?
-            .get(0);
-        if missing_widths {
-            transaction
-                .execute(
-                    "UPDATE measurement_channel_bounds b \
-                     SET resolution_seconds = daily.resolution_seconds \
-                     FROM (SELECT channel_id, MAX(resolution_seconds) AS resolution_seconds \
-                           FROM measurement_daily GROUP BY channel_id) daily \
-                     WHERE b.channel_id = daily.channel_id AND b.resolution_seconds IS NULL",
-                    &[],
-                )
-                .map_err(|error| DomainError::Database(super::db_error(&error)))?;
-        }
-
         transaction
             .commit()
             .map_err(|error| DomainError::Database(super::db_error(&error)))
+    }
+
+    fn resolution_widths_filled(&self) -> Result<bool, DomainError> {
+        let mut client = self
+            .pool
+            .get()
+            .map_err(|error| DomainError::Database(super::db_error(&error)))?;
+        // Deliberately uncached: the flag is read once per scheduler tick, and a
+        // cached `true` would hide an operator's re-arm until the next restart.
+        let row = client
+            .query_opt(
+                "SELECT resolution_widths_filled FROM measurement_rollup_state WHERE id = 1",
+                &[],
+            )
+            .map_err(|error| DomainError::Database(super::db_error(&error)))?;
+        Ok(row.is_some_and(|row| row.get::<_, bool>(0)))
+    }
+
+    fn fill_resolution_widths(&self) -> Result<u64, DomainError> {
+        let mut client = self
+            .pool
+            .get()
+            .map_err(|error| DomainError::Database(super::db_error(&error)))?;
+        let mut transaction = client
+            .transaction()
+            .map_err(|error| DomainError::Database(super::db_error(&error)))?;
+        // The fill scans a whole rollup table; like a rebuild it must not be cut
+        // off by the request-scoped statement timeout, and it serializes with any
+        // refresh through the same xact lock.
+        exempt_transaction_from_statement_timeout(&mut transaction)?;
+        transaction
+            .execute(
+                "SELECT pg_advisory_xact_lock($1)",
+                &[&ROLLUP_REFRESH_LOCK_KEY],
+            )
+            .map_err(|error| DomainError::Database(super::db_error(&error)))?;
+        // Only rows whose width is still unknown are touched, so a re-armed fill
+        // (a rebuild) is safe and re-runnable.
+        let filled = transaction
+            .execute(
+                "UPDATE measurement_channel_bounds b \
+                 SET resolution_seconds = daily.resolution_seconds \
+                 FROM (SELECT channel_id, MAX(resolution_seconds) AS resolution_seconds \
+                       FROM measurement_daily GROUP BY channel_id) daily \
+                 WHERE b.channel_id = daily.channel_id AND b.resolution_seconds IS NULL",
+                &[],
+            )
+            .map_err(|error| DomainError::Database(super::db_error(&error)))?;
+        // Same transaction as the fill: a killed run must never record a fill it
+        // did not finish.
+        transaction
+            .execute(
+                "UPDATE measurement_rollup_state SET resolution_widths_filled = TRUE WHERE id = 1",
+                &[],
+            )
+            .map_err(|error| DomainError::Database(super::db_error(&error)))?;
+        transaction
+            .commit()
+            .map_err(|error| DomainError::Database(super::db_error(&error)))?;
+        Ok(filled)
     }
 }
 
@@ -1484,6 +1523,7 @@ mod tests {
 
     use super::PostgresMeasurementRepository;
     use crate::adapter::driven::postgres::create_pool;
+    use crate::adapter::driven::postgres::pool::PgPool;
     use crate::core::domain::configuration::configuration::value_objects::DatabaseConfiguration;
     use crate::core::domain::measurements::measurement::{Measurement, value_objects};
     use crate::core::domain::measurements::repository_port::{
@@ -2385,6 +2425,9 @@ mod tests {
     /// A running Postgres instance plus the repository and channel under test.
     struct TestRepo {
         repository: PostgresMeasurementRepository,
+        /// The same pool the repository uses, so a test can seed and inspect rows
+        /// the repository has no API for (a second channel, the state row).
+        pool: PgPool,
         _container: Container<Postgres>,
     }
 
@@ -2455,6 +2498,7 @@ mod tests {
 
         TestRepo {
             repository,
+            pool,
             _container: postgres,
         }
     }
@@ -2465,6 +2509,7 @@ mod tests {
         // the whole test (`let TestRepo { repository, .. }` would drop it here).
         let TestRepo {
             repository,
+            pool: _,
             _container,
         } = test_repository();
         let at = timestamp(1_000_000);
@@ -2517,6 +2562,7 @@ mod tests {
     fn sum_filters_by_resolution() {
         let TestRepo {
             repository,
+            pool: _,
             _container,
         } = test_repository();
         let base = timestamp(3_000_000);
@@ -2560,6 +2606,7 @@ mod tests {
     fn latest_by_channel_returns_the_newest_timestamp_per_channel() {
         let TestRepo {
             repository,
+            pool: _,
             _container,
         } = test_repository();
         let base = timestamp(5_000_000);
@@ -2600,6 +2647,7 @@ mod tests {
     fn earliest_by_channel_returns_the_oldest_timestamp_per_channel() {
         let TestRepo {
             repository,
+            pool: _,
             _container,
         } = test_repository();
         let base = timestamp(5_000_000);
@@ -2644,6 +2692,7 @@ mod tests {
     fn rejects_overlapping_intervals_at_the_same_resolution() {
         let TestRepo {
             repository,
+            pool: _,
             _container,
         } = test_repository();
         let at = timestamp(4_000_000);
@@ -2905,6 +2954,7 @@ mod tests {
     fn channel_bounds_and_the_readiness_flag_gate_the_rollup_reads() {
         let TestRepo {
             repository,
+            pool: _,
             _container,
         } = test_repository();
         let base = Utc.with_ymd_and_hms(2024, 3, 1, 0, 0, 0).single().unwrap();
@@ -3023,6 +3073,7 @@ mod tests {
     fn cold_start_rollup_reads_fall_back_to_the_raw_table() {
         let TestRepo {
             repository,
+            pool: _,
             _container,
         } = test_repository();
         // The test station defaults to UTC.
@@ -3141,6 +3192,228 @@ mod tests {
                 .unwrap(),
             weekday_channels_cold
         );
+    }
+
+    /// A measurement in an explicit channel at an explicit width, for the tests
+    /// that need a channel other than the default one.
+    fn measurement_in(
+        id: u128,
+        value: i64,
+        channel: value_objects::ChannelId,
+        at: chrono::DateTime<Utc>,
+        resolution_seconds: i64,
+    ) -> Measurement {
+        Measurement {
+            id: value_objects::Id(Uuid::from_u128(id)),
+            value: value_objects::Value(value),
+            channel_id: channel,
+            timestamp: value_objects::Timestamp(at),
+            resolution_seconds: value_objects::ResolutionSeconds(resolution_seconds),
+            interval_end: None,
+        }
+    }
+
+    /// The stored native width of one channel's bounds row, read around the
+    /// repository so a test can assert on the row itself.
+    fn stored_width(pool: &PgPool, channel: Uuid) -> Option<i64> {
+        let mut client = pool.get().unwrap();
+        client
+            .query_opt(
+                "SELECT resolution_seconds FROM measurement_channel_bounds WHERE channel_id = $1",
+                &[&channel],
+            )
+            .unwrap()
+            .and_then(|row| row.get::<_, Option<i64>>(0))
+    }
+
+    /// A repository whose default channel holds two measurements at `widths` (one
+    /// hour and three hours past `base`), with the rollups and the bounds aggregate
+    /// already built for that window. Returns the repository and the window.
+    fn repository_with_rollups(
+        base: chrono::DateTime<Utc>,
+        widths: (i64, i64),
+        first_id: u128,
+    ) -> (TestRepo, chrono::DateTime<Utc>, chrono::DateTime<Utc>) {
+        let test = test_repository();
+        let first = base + chrono::Duration::hours(1);
+        let last = base + chrono::Duration::hours(3);
+        test.repository
+            .save_batch(vec![
+                measurement_in(first_id, 10, channel_id(), first, widths.0),
+                measurement_in(first_id + 1, 20, channel_id(), last, widths.1),
+            ])
+            .unwrap();
+        test.repository
+            .refresh_rollups(first, last + chrono::Duration::seconds(1))
+            .unwrap();
+        (test, first, last)
+    }
+
+    #[test]
+    fn the_bounds_upsert_does_not_fill_widths_outside_its_own_range() {
+        let base = Utc.with_ymd_and_hms(2024, 3, 1, 0, 0, 0).single().unwrap();
+        let (
+            TestRepo {
+                repository,
+                pool,
+                _container,
+            },
+            first,
+            last,
+        ) = repository_with_rollups(base, (3600, 3600), 1);
+        assert_eq!(stored_width(&pool, channel_id().0), Some(3600));
+
+        // A channel the refresh never reaches, in exactly the shape the pre-V29
+        // migration left behind: the bounds row exists, its width does not, and the
+        // already-built daily rollup could answer it.
+        let untouched = Uuid::from_u128(101);
+        let far = base + chrono::Duration::days(30);
+        let mut client = pool.get().unwrap();
+        client
+            .execute(
+                "INSERT INTO channels (id, counting_station_id, name, description) VALUES ($1, $2, $3, $4)",
+                &[&untouched, &Uuid::from_u128(900), &"Untouched channel", &"test"],
+            )
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO measurement_channel_bounds (channel_id, first_timestamp, last_timestamp) VALUES ($1, $2, $3)",
+                &[&untouched, &far, &far],
+            )
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO measurement_daily (channel_id, resolution_seconds, local_date, total) VALUES ($1, $2, $3, $4)",
+                &[&untouched, &86_400_i64, &far.date_naive(), &7_i64],
+            )
+            .unwrap();
+        drop(client);
+
+        // A refresh of the first channel's range is a pure upsert: it must not fill
+        // a width outside the range it re-aggregates.
+        repository
+            .refresh_rollups(first, last + chrono::Duration::seconds(1))
+            .unwrap();
+        assert_eq!(
+            stored_width(&pool, untouched),
+            None,
+            "the steady-state upsert must not fill widths it does not refresh"
+        );
+
+        // The upsert still merges coarsest-wins: a coarser stored width is never
+        // lowered by the finer rows of the refreshed range.
+        let mut client = pool.get().unwrap();
+        client
+            .execute(
+                "UPDATE measurement_channel_bounds SET resolution_seconds = $2 WHERE channel_id = $1",
+                &[&channel_id().0, &86_400_i64],
+            )
+            .unwrap();
+        drop(client);
+        repository
+            .refresh_rollups(first, last + chrono::Duration::seconds(1))
+            .unwrap();
+        assert_eq!(stored_width(&pool, channel_id().0), Some(86_400));
+    }
+
+    #[test]
+    fn the_width_fill_fills_every_unknown_width_exactly_once() {
+        let base = Utc.with_ymd_and_hms(2024, 4, 1, 0, 0, 0).single().unwrap();
+        let (
+            TestRepo {
+                repository,
+                pool,
+                _container,
+            },
+            _,
+            _,
+        ) = repository_with_rollups(base, (3600, 3600), 11);
+
+        // Recreate the upgrade state: the rollup is built, the bounds row exists,
+        // its width is still unknown.
+        let mut client = pool.get().unwrap();
+        client
+            .execute(
+                "UPDATE measurement_channel_bounds SET resolution_seconds = NULL",
+                &[],
+            )
+            .unwrap();
+        drop(client);
+        assert!(
+            !repository.resolution_widths_filled().unwrap(),
+            "a fresh migration starts with the one-time fill outstanding"
+        );
+
+        // The job's fill answers from the daily rollup and records that it ran.
+        assert_eq!(repository.fill_resolution_widths().unwrap(), 1);
+        assert_eq!(stored_width(&pool, channel_id().0), Some(3600));
+        assert!(repository.resolution_widths_filled().unwrap());
+
+        // A second run has nothing left to do and never overwrites a width that
+        // was set in between (a later refresh seeing a coarser row).
+        let mut client = pool.get().unwrap();
+        client
+            .execute(
+                "UPDATE measurement_channel_bounds SET resolution_seconds = 7200 WHERE channel_id = $1",
+                &[&channel_id().0],
+            )
+            .unwrap();
+        drop(client);
+        assert_eq!(repository.fill_resolution_widths().unwrap(), 0);
+        assert_eq!(stored_width(&pool, channel_id().0), Some(7200));
+        assert!(repository.resolution_widths_filled().unwrap());
+    }
+
+    #[test]
+    fn rebuilding_the_rollups_restores_the_channel_widths() {
+        let base = Utc.with_ymd_and_hms(2024, 5, 1, 0, 0, 0).single().unwrap();
+        let (
+            TestRepo {
+                repository,
+                pool,
+                _container,
+            },
+            first,
+            last,
+        ) = repository_with_rollups(base, (3600, 86_400), 21);
+        let ids = vec![channel_id()];
+        assert_eq!(repository.fill_resolution_widths().unwrap(), 0);
+        assert_eq!(stored_width(&pool, channel_id().0), Some(86_400));
+
+        // A rebuild is the documented "truncate the targets, re-arm the job": the
+        // readiness flag is reset by hand (nothing in the code clears it either),
+        // and the width marker with it.
+        let mut client = pool.get().unwrap();
+        client
+            .batch_execute(
+                "TRUNCATE measurement_hourly, measurement_daily, measurement_channel_bounds",
+            )
+            .unwrap();
+        client
+            .execute(
+                "UPDATE measurement_rollup_state SET backfilled = FALSE, resolution_widths_filled = FALSE",
+                &[],
+            )
+            .unwrap();
+        drop(client);
+        assert_eq!(
+            repository.channel_bounds(&ids).unwrap()[0].resolution_seconds,
+            None,
+            "an emptied bounds table reports the width as unknown (raw fallback)"
+        );
+
+        // The rebuild re-derives the widths from the raw rows, so the API never
+        // stays on "unknown width" after a re-arm.
+        repository
+            .refresh_rollups(first, last + chrono::Duration::seconds(1))
+            .unwrap();
+        assert_eq!(stored_width(&pool, channel_id().0), Some(86_400));
+        assert_eq!(
+            repository.fill_resolution_widths().unwrap(),
+            0,
+            "nothing is left unknown once the rebuild re-aggregated the history"
+        );
+        assert!(repository.resolution_widths_filled().unwrap());
     }
 
     fn measurement(id: u128, value: i64) -> Measurement {

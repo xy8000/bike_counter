@@ -38,6 +38,19 @@ const ROLLUP_REFRESH_DAYS: i64 = 3;
 /// job commits visible progress instead of doing one huge scan.
 const ROLLUP_REFRESH_CHUNK_DAYS: i64 = 7;
 
+/// When a rollup run should (re)run the one-time fill of the per-channel native
+/// widths (`measurement_channel_bounds.resolution_seconds`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WidthFill {
+    /// Only while the job's state row says the fill has not run yet — the
+    /// steady-state incremental refresh never repeats it.
+    IfPending,
+    /// Unconditionally: a full backfill rebuilds the rollup the fill reads, so it
+    /// re-derives the widths too. This is the rebuild path (a rebuild is expressed
+    /// as `backfilled = FALSE`), so no separate marker reset is needed.
+    Always,
+}
+
 pub struct MeasurementRollupService {
     job_repository: Arc<dyn JobRepository + Send + Sync>,
     measurement_repository: Arc<dyn MeasurementRepository + Send + Sync>,
@@ -70,6 +83,21 @@ impl MeasurementRollupService {
             return;
         }
 
+        // The one-time per-channel width fill is part of the backfill phase, but it
+        // must also run on a deployment whose rollups were backfilled *before* the
+        // width column existed (that path only ever refreshes the recent window
+        // below), so a pending fill forces a run of its own.
+        let widths_pending = match self.measurement_repository.resolution_widths_filled() {
+            Ok(filled) => !filled,
+            Err(error) => {
+                tracing::error!("Failed to read the rollup width-fill state: {error:?}");
+                return;
+            }
+        };
+        if widths_pending {
+            tracing::info!("The one-time channel width fill has not run yet; running the rollup");
+        }
+
         // Until the one-time backfill has completed, always run the full
         // backfill: the analytics read the raw table in the meantime, so a
         // partially built rollup must never be treated as ready. This also covers
@@ -88,6 +116,11 @@ impl MeasurementRollupService {
                 tracing::error!("Failed to read the rollup readiness state: {error:?}");
                 return;
             }
+        }
+
+        if widths_pending {
+            self.execute_recent(now);
+            return;
         }
 
         match self
@@ -169,7 +202,7 @@ impl MeasurementRollupService {
         // One minute of slack on each side so timestamps exactly at the bounds
         // are included by the half-open `[from, to)` refresh.
         let slack = chrono::Duration::minutes(1);
-        if self.execute(bounds.0 - slack, bounds.1 + slack, now) {
+        if self.execute(bounds.0 - slack, bounds.1 + slack, now, WidthFill::Always) {
             // The rollups (and the bounds aggregate) now cover the whole history,
             // so the analytics may read them. A failed or cancelled backfill leaves
             // the flag false and retries on the next tick.
@@ -181,12 +214,55 @@ impl MeasurementRollupService {
 
     fn execute_recent(&self, now: DateTime<Utc>) {
         let from = now - chrono::Duration::days(ROLLUP_REFRESH_DAYS);
-        self.execute(from, now, now);
+        self.execute(from, now, now, WidthFill::IfPending);
+    }
+
+    /// Whether this run must call the width fill, given the run's kind. A state
+    /// read failure skips the fill (an error is logged and the next tick retries)
+    /// rather than failing a refresh that is otherwise fine.
+    fn should_fill_widths(&self, width_fill: WidthFill) -> bool {
+        if width_fill == WidthFill::Always {
+            return true;
+        }
+        match self.measurement_repository.resolution_widths_filled() {
+            Ok(filled) => !filled,
+            Err(error) => {
+                tracing::error!("Failed to read the rollup width-fill state: {error:?}");
+                false
+            }
+        }
+    }
+
+    /// Runs the one-time native-width fill while the run still holds the job lock
+    /// and heartbeat. A failure is logged and leaves the state row unfilled — the
+    /// refresh itself succeeded, so the run is not marked FAILED; the pending
+    /// marker makes the next tick retry the (cheap) fill on its own.
+    fn fill_widths_if_due(&self, width_fill: WidthFill) {
+        if !self.should_fill_widths(width_fill) {
+            return;
+        }
+        match self.measurement_repository.fill_resolution_widths() {
+            Ok(0) => tracing::info!("No channel was missing its native resolution width"),
+            Ok(filled) => {
+                tracing::info!("Filled the native resolution width of {filled} channel(s)");
+            }
+            Err(error) => {
+                tracing::error!(
+                    "Failed to fill the channel native resolution widths (will retry): {error:?}"
+                );
+            }
+        }
     }
 
     /// Runs one refresh as a tracked job owned by this instance. Returns whether
     /// it completed successfully (so a full backfill can flip the readiness flag).
-    fn execute(&self, from: DateTime<Utc>, to: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    fn execute(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        now: DateTime<Utc>,
+        width_fill: WidthFill,
+    ) -> bool {
         let interval = self
             .configuration
             .measurement_rollup_max_heartbeat_interval();
@@ -252,6 +328,13 @@ impl MeasurementRollupService {
                 }
             }
             cancelled = self.is_cancelled_or_requested(job_id);
+        }
+        // The one-time native-width fill is backfill work: it runs after the
+        // chunks, while the job lock and heartbeat are still held, so it reads a
+        // rollup that is complete for this run (and, on a full backfill, has just
+        // been rebuilt) instead of racing the refresh half way through.
+        if !cancelled && failure.is_none() {
+            self.fill_widths_if_due(width_fill);
         }
         heartbeat.stop();
 
@@ -346,7 +429,7 @@ impl ScheduledJobPort for MeasurementRollupService {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     use chrono::{DateTime, Duration, Utc};
@@ -411,6 +494,13 @@ mod tests {
         fail_bounds: bool,
         fail_ready: bool,
         ready: AtomicBool,
+        /// Whether the one-time native-width fill already ran (the job's state row).
+        widths_filled: AtomicBool,
+        /// How many times the job asked for the fill.
+        fills: AtomicUsize,
+        fail_fill: bool,
+        /// Whether reading the state row fails.
+        fail_widths_state: bool,
     }
 
     impl MockMeasurementRepository {
@@ -422,6 +512,10 @@ mod tests {
                 fail_bounds: false,
                 fail_ready: false,
                 ready: AtomicBool::new(true),
+                widths_filled: AtomicBool::new(true),
+                fills: AtomicUsize::new(0),
+                fail_fill: false,
+                fail_widths_state: false,
             }
         }
 
@@ -435,6 +529,10 @@ mod tests {
                 fail_bounds: false,
                 fail_ready: false,
                 ready: AtomicBool::new(false),
+                widths_filled: AtomicBool::new(true),
+                fills: AtomicUsize::new(0),
+                fail_fill: false,
+                fail_widths_state: false,
             }
         }
 
@@ -447,6 +545,10 @@ mod tests {
                 fail_bounds: true,
                 fail_ready: false,
                 ready: AtomicBool::new(true),
+                widths_filled: AtomicBool::new(true),
+                fills: AtomicUsize::new(0),
+                fail_fill: false,
+                fail_widths_state: false,
             }
         }
 
@@ -459,11 +561,56 @@ mod tests {
                 fail_bounds: false,
                 fail_ready: true,
                 ready: AtomicBool::new(false),
+                widths_filled: AtomicBool::new(true),
+                fills: AtomicUsize::new(0),
+                fail_fill: false,
+                fail_widths_state: false,
+            }
+        }
+
+        /// A repository that still owes the one-time native-width fill, as an
+        /// upgraded deployment does when its rollups were backfilled before the
+        /// width column existed.
+        fn with_pending_widths(
+            bounds: Option<(DateTime<Utc>, DateTime<Utc>)>,
+            ready: bool,
+        ) -> Self {
+            Self {
+                bounds,
+                refreshes: Mutex::new(Vec::new()),
+                fail: false,
+                fail_bounds: false,
+                fail_ready: false,
+                ready: AtomicBool::new(ready),
+                widths_filled: AtomicBool::new(false),
+                fills: AtomicUsize::new(0),
+                fail_fill: false,
+                fail_widths_state: false,
+            }
+        }
+
+        /// A pending fill whose statement always fails.
+        fn with_failing_fill() -> Self {
+            Self {
+                bounds: Some((Utc::now() - Duration::days(2), Utc::now())),
+                refreshes: Mutex::new(Vec::new()),
+                fail: false,
+                fail_bounds: false,
+                fail_ready: false,
+                ready: AtomicBool::new(true),
+                widths_filled: AtomicBool::new(false),
+                fills: AtomicUsize::new(0),
+                fail_fill: true,
+                fail_widths_state: false,
             }
         }
 
         fn refreshes(&self) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
             self.refreshes.lock().unwrap().clone()
+        }
+
+        fn fills(&self) -> usize {
+            self.fills.load(Ordering::Relaxed)
         }
     }
 
@@ -614,6 +761,24 @@ mod tests {
         fn mark_rollups_ready(&self) -> Result<(), DomainError> {
             self.ready.store(true, Ordering::Relaxed);
             Ok(())
+        }
+
+        fn resolution_widths_filled(&self) -> Result<bool, DomainError> {
+            if self.fail_widths_state {
+                return Err(DomainError::Database("state failed".to_string()));
+            }
+            Ok(self.widths_filled.load(Ordering::Relaxed))
+        }
+
+        fn fill_resolution_widths(&self) -> Result<u64, DomainError> {
+            self.fills.fetch_add(1, Ordering::Relaxed);
+            if self.fail_fill {
+                return Err(DomainError::Database("fill failed".to_string()));
+            }
+            // Idempotent, like the adapter's `WHERE resolution_seconds IS NULL`:
+            // a second call fills nothing and only re-records the completion.
+            let first_run = !self.widths_filled.swap(true, Ordering::Relaxed);
+            Ok(u64::from(first_run))
         }
     }
 
@@ -1225,5 +1390,117 @@ mod tests {
 
         let stored = repo.find_by_id(job.id).unwrap().unwrap();
         assert_eq!(stored.status, JobStatus::Cancelled);
+    }
+
+    #[test]
+    fn the_backfill_fills_the_pending_channel_widths_once() {
+        let from = Utc::now() - Duration::days(30);
+        let to = Utc::now() - Duration::days(1);
+        let repo = Arc::new(MemoryJobRepository::new(vec![]));
+        let measurements = Arc::new(MockMeasurementRepository::with_pending_widths(
+            Some((from, to)),
+            false,
+        ));
+        let svc = service(repo.clone(), measurements.clone());
+
+        svc.run_if_due();
+
+        assert_eq!(measurements.fills(), 1, "the backfill fills the widths");
+        assert!(
+            measurements.resolution_widths_filled().unwrap(),
+            "a completed fill flips the job's marker"
+        );
+
+        // Once the marker is set, a later due run refreshes without filling again.
+        svc.run_if_due();
+        assert_eq!(
+            measurements.fills(),
+            1,
+            "the fill is one-time, not part of the steady-state refresh"
+        );
+    }
+
+    #[test]
+    fn a_pending_fill_runs_even_when_the_rollups_were_already_backfilled() {
+        let from = Utc::now() - Duration::days(30);
+        let to = Utc::now() - Duration::days(1);
+        // Upgraded deployment: the rollups are ready and the last run is recent,
+        // so only the pending width fill can justify a run.
+        let repo = Arc::new(MemoryJobRepository::new(vec![finished_job(Utc::now())]));
+        let measurements = Arc::new(MockMeasurementRepository::with_pending_widths(
+            Some((from, to)),
+            true,
+        ));
+
+        service(repo.clone(), measurements.clone()).run_if_due();
+
+        assert_eq!(
+            measurements.refreshes().len(),
+            1,
+            "the pending fill forces a recent-window run"
+        );
+        assert_eq!(measurements.fills(), 1);
+        assert!(measurements.resolution_widths_filled().unwrap());
+    }
+
+    #[test]
+    fn a_rebuild_reruns_the_width_fill_even_when_the_marker_is_set() {
+        let from = Utc::now() - Duration::days(30);
+        let to = Utc::now() - Duration::days(1);
+        // A rebuild is `backfilled = FALSE`: the widths were already filled before
+        // the rollup targets were emptied, so only the full backfill re-derives
+        // them. Nothing else re-arms the marker.
+        let repo = Arc::new(MemoryJobRepository::new(vec![finished_job(Utc::now())]));
+        let measurements = Arc::new(MockMeasurementRepository::not_ready(
+            Some((from, to)),
+            false,
+        ));
+
+        service(repo.clone(), measurements.clone()).run_if_due();
+
+        assert!(
+            measurements.refreshes().len() > 1,
+            "a rebuild runs the full history backfill"
+        );
+        assert_eq!(
+            measurements.fills(),
+            1,
+            "the rebuild re-runs the fill after rebuilding the rollup it reads"
+        );
+    }
+
+    #[test]
+    fn a_failed_fill_leaves_the_marker_open_without_failing_the_refresh() {
+        let repo = Arc::new(MemoryJobRepository::new(vec![finished_job(Utc::now())]));
+        let measurements = Arc::new(MockMeasurementRepository::with_failing_fill());
+
+        service(repo.clone(), measurements.clone()).run_if_due();
+
+        assert_eq!(measurements.fills(), 1, "the fill was attempted");
+        assert!(
+            !measurements.resolution_widths_filled().unwrap(),
+            "a failed fill must not claim the widths are filled"
+        );
+        assert!(
+            repo.all()
+                .iter()
+                .any(|job| job.status == JobStatus::Finished),
+            "the rollup data is valid, so the run itself still succeeds"
+        );
+    }
+
+    #[test]
+    fn skips_when_the_width_fill_state_cannot_be_read() {
+        let repo = Arc::new(MemoryJobRepository::new(vec![]));
+        let mut measurements = MockMeasurementRepository::new(
+            Some((Utc::now() - Duration::days(2), Utc::now())),
+            false,
+        );
+        measurements.fail_widths_state = true;
+        let measurements = Arc::new(measurements);
+
+        service(repo.clone(), measurements).run_if_due();
+
+        assert!(repo.all().is_empty(), "no job is started");
     }
 }

@@ -415,6 +415,29 @@ pub trait MeasurementRepository {
         Ok(())
     }
 
+    /// Whether this deployment has already run the one-time fill of
+    /// [`ChannelBounds::resolution_seconds`] for the channels the rollup job had
+    /// not reached when the column was introduced. Recorded in the rollup job's
+    /// own state row, so the job never has to probe the bounds it is filling.
+    ///
+    /// Defaults to `true` so rollup-unaware doubles never attempt the fill.
+    fn resolution_widths_filled(&self) -> Result<bool, DomainError> {
+        Ok(true)
+    }
+
+    /// Fills the still-unknown channel widths once from the rollup that already
+    /// carries every per-row width, and records that the fill ran. The decision
+    /// to call this belongs to the rollup job's backfill phase; the statement
+    /// itself (and the atomic marker flip) belongs to the adapter. Returns how
+    /// many bounds rows were filled.
+    ///
+    /// Idempotent: it only ever writes rows whose width is still unknown, so a
+    /// rebuild that re-arms the state row can run it again safely. Defaults to a
+    /// no-op.
+    fn fill_resolution_widths(&self) -> Result<u64, DomainError> {
+        Ok(0)
+    }
+
     /// The earliest and latest measurement timestamp across the whole history,
     /// used by the rollup job to run a full backfill on its first run. Defaults
     /// to `None` so rollup-unaware mocks need no change.
@@ -577,6 +600,15 @@ mod tests {
         // ready so the analytics keep their pre-rollup behaviour.
         assert!(repository.rollups_ready().unwrap());
         assert!(repository.mark_rollups_ready().is_ok());
+        assert!(
+            repository.resolution_widths_filled().unwrap(),
+            "an unaware repository counts as filled, so the job never fills it"
+        );
+        assert_eq!(
+            repository.fill_resolution_widths().unwrap(),
+            0,
+            "the fill is a no-op double"
+        );
         assert!(repository.measurement_bounds().unwrap().is_none());
         assert!(repository.refresh_rollups(now, now).is_ok());
 
