@@ -48,8 +48,16 @@ use crate::core::domain::measurements::service_port::MeasurementServicePort;
 use crate::core::domain::opendata::service_port::OpenDataServicePort;
 use crate::core::domain::station_analytics::service_port::StationAnalyticsServicePort;
 
+/// Every core collaborator the REST driving adapter needs — and the axum state
+/// itself ([`AppState`] is this type). Wiring a new read model is one more field
+/// here instead of one more positional argument at every call site.
+///
+/// Construction is always explicit (named fields): there is deliberately no
+/// `Default`, so adding a field breaks every builder — `main.rs` and the test
+/// harness — instead of silently defaulting a collaborator that then answers
+/// with the wrong (empty) service.
 #[derive(Clone)]
-pub struct AppState {
+pub struct RestServices {
     pub counting_station_service: Arc<dyn CountingStationServicePort + Send + Sync>,
     pub channel_service: Arc<dyn ChannelServicePort + Send + Sync>,
     pub measurement_service: Arc<dyn MeasurementServicePort + Send + Sync>,
@@ -72,6 +80,13 @@ pub struct AppState {
     /// Dedicated object storage holding the immutable opendata files.
     pub opendata_storage: Arc<dyn AssetStorage>,
 }
+
+/// The axum state of the REST and BFF routers.
+///
+/// It is the collaborator bundle itself rather than a second struct with the
+/// same field list: one definition means a new capability is one field, and the
+/// handlers keep reading `state.<collaborator>` unchanged.
+pub type AppState = RestServices;
 
 /// Default `offset`/`limit` for the measurements endpoint. `limit` has no upper
 /// bound: when the client omits it, 5000 rows are returned.

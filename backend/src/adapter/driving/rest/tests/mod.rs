@@ -42,14 +42,23 @@ use serde_json::Value;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::adapter::driving::rest::{RestApiAdapter, RestApiConfig};
+use crate::adapter::driving::rest::{RestApiAdapter, RestApiConfig, RestServices};
 use crate::core::application::counting_station_service::CountingStationService;
 use crate::core::application::database_storage_service::DatabaseStorageService;
 use crate::core::application::persistent_state_service::PersistentStateService;
+use crate::core::application::provider_health_cache::ProviderHealthCache;
 use crate::core::application::provider_message_service::ProviderMessageService;
 use crate::core::application::station_analytics::StationAnalyticsService;
+use crate::core::domain::assets::asset_storage_port::AssetStorage;
+use crate::core::domain::data_source::service_port::{
+    DataSourceServicePort, PersistentStateServicePort, ProviderMessageServicePort,
+};
+use crate::core::domain::database_storage::service_port::DatabaseStorageServicePort;
+use crate::core::domain::health::service_port::HealthServicePort;
 use crate::core::domain::health::{HealthService, HealthStatus};
+use crate::core::domain::jobs::service_port::JobServicePort;
 use crate::core::domain::opendata::service_port::OpenDataServicePort;
+use crate::core::domain::station_analytics::service_port::StationAnalyticsServicePort;
 use fixtures::sample_job_repository;
 use mocks::{
     MockDataSourceRepository, MockJobRepository, mock_health_service, sample_asset_service,
@@ -72,12 +81,124 @@ fn admin_config() -> RestApiConfig {
     )
 }
 
+/// The collaborators the REST suite exercises, plus one setter per collaborator
+/// a test actually overrides.
+///
+/// This is the test-side counterpart of `main.rs`'s bundle: a test starts from
+/// the mock-backed default and names only the service it cares about, instead
+/// of repeating sixteen positional arguments (and having to edit all of them
+/// when a new capability lands).
+impl RestServices {
+    /// Every collaborator served by the in-memory mocks, with a healthy
+    /// PostgreSQL indicator. The HTTP policy is not part of the bundle; the
+    /// `TestApp` constructors pass it to [`RestApiAdapter::new`].
+    fn for_tests() -> Self {
+        Self {
+            counting_station_service: sample_counting_station_service(),
+            channel_service: sample_channel_service(),
+            measurement_service: sample_measurement_service(),
+            data_source_service: sample_data_source_service(MockDataSourceRepository::default()),
+            job_service: sample_job_service(sample_job_repository()),
+            health_service: mock_health_service(HealthStatus::Up),
+            database_storage_service: sample_database_storage_service(),
+            provider_health: sample_provider_health_cache(),
+            persistent_state_service: sample_persistent_state_service(),
+            provider_message_service: sample_provider_message_service(),
+            station_analytics_service: sample_station_analytics_service(),
+            data_source_analytics_service: sample_data_source_analytics_service(),
+            asset_service: sample_asset_service(),
+            asset_storage: sample_asset_storage(),
+            opendata_service: sample_opendata_service(),
+            opendata_storage: sample_opendata_storage(),
+        }
+    }
+
+    fn with_counting_station_service(mut self, service: Arc<CountingStationService>) -> Self {
+        self.counting_station_service = service;
+        self
+    }
+
+    fn with_data_source_service(
+        mut self,
+        service: Arc<dyn DataSourceServicePort + Send + Sync>,
+    ) -> Self {
+        self.data_source_service = service;
+        self
+    }
+
+    fn with_job_service(mut self, service: Arc<dyn JobServicePort + Send + Sync>) -> Self {
+        self.job_service = service;
+        self
+    }
+
+    /// Also replaces the provider-health cache: `/health/providers` reports the
+    /// informational indicators of the health service, so the two must agree.
+    fn with_health_service(
+        mut self,
+        service: Arc<dyn HealthServicePort + Send + Sync>,
+        provider_health: Arc<ProviderHealthCache>,
+    ) -> Self {
+        self.health_service = service;
+        self.provider_health = provider_health;
+        self
+    }
+
+    fn with_database_storage_service(
+        mut self,
+        service: Arc<dyn DatabaseStorageServicePort + Send + Sync>,
+    ) -> Self {
+        self.database_storage_service = service;
+        self
+    }
+
+    fn with_persistent_state_service(
+        mut self,
+        service: Arc<dyn PersistentStateServicePort + Send + Sync>,
+    ) -> Self {
+        self.persistent_state_service = service;
+        self
+    }
+
+    fn with_provider_message_service(
+        mut self,
+        service: Arc<dyn ProviderMessageServicePort + Send + Sync>,
+    ) -> Self {
+        self.provider_message_service = service;
+        self
+    }
+
+    fn with_station_analytics_service(
+        mut self,
+        service: Arc<dyn StationAnalyticsServicePort + Send + Sync>,
+    ) -> Self {
+        self.station_analytics_service = service;
+        self
+    }
+
+    fn with_opendata(
+        mut self,
+        service: Arc<dyn OpenDataServicePort + Send + Sync>,
+        storage: Arc<dyn AssetStorage>,
+    ) -> Self {
+        self.opendata_service = service;
+        self.opendata_storage = storage;
+        self
+    }
+}
+
 /// Wraps the router under test and provides request helpers.
 pub struct TestApp {
     router: Router,
 }
 
 impl TestApp {
+    /// Wires the adapter over an explicit services bundle and HTTP policy.
+    fn with_services(services: RestServices, config: RestApiConfig) -> Self {
+        Self {
+            router: RestApiAdapter::new(services, config).router(),
+        }
+    }
+
     /// Builds a read-only router (no admin routes) backed by the in-memory mock
     /// repositories and a healthy mock PostgreSQL indicator.
     pub fn new() -> Self {
@@ -142,27 +263,10 @@ impl TestApp {
     pub fn with_persistent_state_service(
         persistent_state_service: Arc<PersistentStateService>,
     ) -> Self {
-        let router = RestApiAdapter::new(
-            sample_counting_station_service(),
-            sample_channel_service(),
-            sample_measurement_service(),
-            sample_data_source_service(MockDataSourceRepository::default()),
-            sample_job_service(sample_job_repository()),
-            mock_health_service(HealthStatus::Up),
-            sample_database_storage_service(),
-            sample_provider_health_cache(),
-            persistent_state_service,
-            sample_provider_message_service(),
-            sample_station_analytics_service(),
-            sample_data_source_analytics_service(),
-            sample_asset_service(),
-            sample_asset_storage(),
-            sample_opendata_service(),
-            sample_opendata_storage(),
+        Self::with_services(
+            RestServices::for_tests().with_persistent_state_service(persistent_state_service),
             admin_config(),
         )
-        .router();
-        Self { router }
     }
 
     /// Builds a read-only router with a custom provider-message service (used by
@@ -170,27 +274,10 @@ impl TestApp {
     pub fn with_provider_message_service(
         provider_message_service: Arc<ProviderMessageService>,
     ) -> Self {
-        let router = RestApiAdapter::new(
-            sample_counting_station_service(),
-            sample_channel_service(),
-            sample_measurement_service(),
-            sample_data_source_service(MockDataSourceRepository::default()),
-            sample_job_service(sample_job_repository()),
-            mock_health_service(HealthStatus::Up),
-            sample_database_storage_service(),
-            sample_provider_health_cache(),
-            sample_persistent_state_service(),
-            provider_message_service,
-            sample_station_analytics_service(),
-            sample_data_source_analytics_service(),
-            sample_asset_service(),
-            sample_asset_storage(),
-            sample_opendata_service(),
-            sample_opendata_storage(),
+        Self::with_services(
+            RestServices::for_tests().with_provider_message_service(provider_message_service),
             RestApiConfig::default(),
         )
-        .router();
-        Self { router }
     }
 
     /// Builds a read-only router with a custom station-analytics service (used by
@@ -198,27 +285,10 @@ impl TestApp {
     pub fn with_station_analytics_service(
         station_analytics_service: Arc<StationAnalyticsService>,
     ) -> Self {
-        let router = RestApiAdapter::new(
-            sample_counting_station_service(),
-            sample_channel_service(),
-            sample_measurement_service(),
-            sample_data_source_service(MockDataSourceRepository::default()),
-            sample_job_service(sample_job_repository()),
-            mock_health_service(HealthStatus::Up),
-            sample_database_storage_service(),
-            sample_provider_health_cache(),
-            sample_persistent_state_service(),
-            sample_provider_message_service(),
-            station_analytics_service,
-            sample_data_source_analytics_service(),
-            sample_asset_service(),
-            sample_asset_storage(),
-            sample_opendata_service(),
-            sample_opendata_storage(),
+        Self::with_services(
+            RestServices::for_tests().with_station_analytics_service(station_analytics_service),
             RestApiConfig::default(),
         )
-        .router();
-        Self { router }
     }
 
     /// Builds a read-only router with a custom counting-station service (used by
@@ -226,27 +296,10 @@ impl TestApp {
     pub fn with_counting_station_service(
         counting_station_service: Arc<CountingStationService>,
     ) -> Self {
-        let router = RestApiAdapter::new(
-            counting_station_service,
-            sample_channel_service(),
-            sample_measurement_service(),
-            sample_data_source_service(MockDataSourceRepository::default()),
-            sample_job_service(sample_job_repository()),
-            mock_health_service(HealthStatus::Up),
-            sample_database_storage_service(),
-            sample_provider_health_cache(),
-            sample_persistent_state_service(),
-            sample_provider_message_service(),
-            sample_station_analytics_service(),
-            sample_data_source_analytics_service(),
-            sample_asset_service(),
-            sample_asset_storage(),
-            sample_opendata_service(),
-            sample_opendata_storage(),
+        Self::with_services(
+            RestServices::for_tests().with_counting_station_service(counting_station_service),
             RestApiConfig::default(),
         )
-        .router();
-        Self { router }
     }
 
     /// Builds a read-only router backed by the given in-memory repositories.
@@ -306,56 +359,24 @@ impl TestApp {
         // `/health/providers` reports the informational indicators of the same
         // health service, so a test that configures providers sees them there.
         let provider_health = sample_provider_health_cache_for(health_service.clone());
-        let router = RestApiAdapter::new(
-            sample_counting_station_service(),
-            sample_channel_service(),
-            sample_measurement_service(),
-            sample_data_source_service(data_source_repository),
-            sample_job_service(job_repository),
-            health_service,
-            database_storage_service,
-            provider_health,
-            sample_persistent_state_service(),
-            sample_provider_message_service(),
-            sample_station_analytics_service(),
-            sample_data_source_analytics_service(),
-            sample_asset_service(),
-            sample_asset_storage(),
-            sample_opendata_service(),
-            sample_opendata_storage(),
-            config,
-        )
-        .router();
-        Self { router }
+        let services = RestServices::for_tests()
+            .with_health_service(health_service, provider_health)
+            .with_data_source_service(sample_data_source_service(data_source_repository))
+            .with_job_service(sample_job_service(job_repository))
+            .with_database_storage_service(database_storage_service);
+        Self::with_services(services, config)
     }
 
     /// Builds a read-only router with custom OpenData read-model service and
     /// object storage (used by the opendata index/file tests).
     pub fn with_opendata(
         opendata_service: Arc<dyn OpenDataServicePort + Send + Sync>,
-        opendata_storage: Arc<dyn crate::core::domain::assets::asset_storage_port::AssetStorage>,
+        opendata_storage: Arc<dyn AssetStorage>,
     ) -> Self {
-        let router = RestApiAdapter::new(
-            sample_counting_station_service(),
-            sample_channel_service(),
-            sample_measurement_service(),
-            sample_data_source_service(MockDataSourceRepository::default()),
-            sample_job_service(sample_job_repository()),
-            mock_health_service(HealthStatus::Up),
-            sample_database_storage_service(),
-            sample_provider_health_cache(),
-            sample_persistent_state_service(),
-            sample_provider_message_service(),
-            sample_station_analytics_service(),
-            sample_data_source_analytics_service(),
-            sample_asset_service(),
-            sample_asset_storage(),
-            opendata_service,
-            opendata_storage,
+        Self::with_services(
+            RestServices::for_tests().with_opendata(opendata_service, opendata_storage),
             RestApiConfig::default(),
         )
-        .router();
-        Self { router }
     }
 
     /// Sends a `GET` request and returns the `(status, JSON body)` pair.

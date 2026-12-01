@@ -20,7 +20,7 @@ use crate::adapter::driven::provider_handles::ProviderHandles;
 use crate::adapter::driven::s3_asset_storage::{AssetStorageHealth, S3AssetStorage};
 use crate::adapter::driven::tiles_init::TilesInit;
 use crate::adapter::driving::job_scheduler;
-use crate::adapter::driving::rest::{RestApiAdapter, RestApiConfig};
+use crate::adapter::driving::rest::{RestApiAdapter, RestApiConfig, RestServices};
 use crate::core::application::asset_cleanup_service::AssetCleanupService;
 use crate::core::application::asset_service::AssetService;
 use crate::core::application::channel_service::ChannelService;
@@ -444,8 +444,10 @@ fn main() {
         );
     }
 
-    // Initialize driving REST API adapter
-    let rest_adapter = RestApiAdapter::new(
+    // Initialize driving REST API adapter. The collaborators are bundled once,
+    // with named fields: a new capability is a compile error here, not a
+    // positional argument that silently shifts into the wrong slot.
+    let rest_services = RestServices {
         counting_station_service,
         channel_service,
         measurement_service,
@@ -462,8 +464,8 @@ fn main() {
         asset_storage,
         opendata_service,
         opendata_storage,
-        rest_config,
-    );
+    };
+    let rest_adapter = RestApiAdapter::new(rest_services, rest_config);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], 8080));
     tracing::info!("Starting Bike Counter API server on http://{}", addr);
