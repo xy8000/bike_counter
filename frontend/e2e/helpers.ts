@@ -203,7 +203,7 @@ export function stationBoundsUrl(latitude: number, longitude: number, span = 0.0
 /// is clipped or scrolled out of sight, while the dialog's own bounding box
 /// stays correct — which is why only this comparison catches the bug class.
 /// jsdom has no layout, so it belongs in the e2e suite, never in Vitest.
-export async function dialogOverflow(dialog: Locator): Promise<number> {
+export function dialogOverflow(dialog: Locator): Promise<number> {
   return dialog.evaluate((element) => element.scrollWidth - element.clientWidth)
 }
 
@@ -211,7 +211,7 @@ export async function dialogOverflow(dialog: Locator): Promise<number> {
 /// `scope` (`0` when it fits). Nested scroll containers (the search dialog's
 /// result list) hide their surplus from the dialog's own `scrollWidth`, so the
 /// container under review has to be measured too.
-export async function innerOverflow(scope: Locator, selector: string): Promise<number> {
+export function innerOverflow(scope: Locator, selector: string): Promise<number> {
   return scope
     .locator(selector)
     .first()
