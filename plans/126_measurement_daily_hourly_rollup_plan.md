@@ -384,7 +384,8 @@ requested channel that is missing, so the new-station filter is never wrong
 during the first backfill; it stops paying the raw cost only once the row exists.
 
 The same concern applies to the rollup reads themselves. `rollups_ready()` reads
-`measurement_rollup_state.backfilled` (cached in an `AtomicBool` once true), and
+`measurement_rollup_state.backfilled` (cached with a short expiry — plan 188 replaced the
+original unbounded `AtomicBool`, which made a rebuild invisible until a restart), and
 every rollup-backed read (`sum_daily`, `sum_daily_by_channel`, `sum_hours`,
 `sum_hours_by_channel`, `sum_by_month`, and the daily branch of
 `sum_buckets`/`sum_buckets_by_channel`) falls back to the raw table until it is
@@ -392,6 +393,10 @@ set. `MeasurementRollupService::run_if_due` runs the full backfill while the fla
 is false and calls `mark_rollups_ready()` only when that backfill completes, so a
 fresh deploy (or a restart mid-backfill) serves **correct** numbers — the
 pre-rollup raw behaviour — instead of zeros.
+
+Clearing `backfilled` is also how a rebuild is triggered; the procedure, the
+preconditions and the verification queries are documented in the README under
+[Rebuilding the rollups](../README.md#rebuilding-the-rollups).
 
 ```mermaid
 flowchart TD

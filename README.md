@@ -238,6 +238,65 @@ Two dials, both optional in `config.toml`:
   `SET LOCAL statement_timeout = 0` so a large import batch on slow storage can
   never be cancelled (see [plan 172](plans/172_hamburg_import_statement_timeout_plan.md)).
 
+### Rebuilding the rollups
+
+The hourly and daily tables (`measurement_hourly`, `measurement_daily`) and the per-channel
+`measurement_channel_bounds` aggregate are maintained by the `measurement_rollup` job. While
+`measurement_rollup_state.backfilled` is `FALSE` the analytics read `measurements` directly — slower,
+always correct — and the job rebuilds the rollups from scratch; when it finishes it flips the flag and
+the analytics switch to the rollups.
+
+**Trigger a rebuild** by clearing the flag:
+
+```sql
+UPDATE measurement_rollup_state SET backfilled = FALSE WHERE id = 1;
+```
+
+That is the whole procedure. The job runs every 15 minutes by default (`measurement_rollup_cron`), so
+the rebuild starts on the next tick. A run that is already active ends first (`jobs` + `job_locks`),
+and a failed or cancelled backfill leaves the flag `false`, so the next tick retries. The read path
+falls back to `measurements` as soon as the flag is observed — within the readiness cache's 5 s
+window, no restart required ([plan 188](plans/188_rollup_readiness_freshness_plan.md)).
+
+**When to rebuild:**
+
+- the rollup logic changed (a new aggregation, a moved bucket edge);
+- raw measurements were deleted or reloaded, so the stored buckets no longer match them;
+- a partial restore left the derived tables inconsistent.
+
+In the last two cases the flag alone is not enough: the job upserts over the history
+(`ON CONFLICT DO UPDATE`) and never deletes, so buckets whose raw rows are gone would survive. Clear
+the derived tables first:
+
+```sql
+TRUNCATE measurement_hourly, measurement_daily, measurement_channel_bounds;
+UPDATE measurement_rollup_state SET backfilled = FALSE WHERE id = 1;
+```
+
+A full backfill also re-derives every channel's native width (`resolution_seconds`), so
+`resolution_widths_filled` needs no separate reset.
+
+**While it runs** the app keeps working from `measurements`: the numbers stay correct, the graphs get
+slower, and a large history makes that path noticeably slower (the job lifts the statement timeout for
+its own transactions, see the capacity model above). Duration scales with history × channels; progress
+is visible in the `jobs` table and in the log lines that start with `Measurement rollup`.
+
+**Verify it finished:**
+
+```sql
+SELECT backfilled, resolution_widths_filled FROM measurement_rollup_state WHERE id = 1;  -- true | true
+SELECT count(*) FROM measurement_daily;   -- one row per channel and local day
+SELECT count(*) FROM measurement_hourly;
+SELECT count(*) FROM measurement_channel_bounds WHERE resolution_seconds IS NULL;  -- 0
+```
+
+and one graph call that can be compared before and after the rebuild:
+
+```bash
+curl -s "http://localhost:8080/api/bff/station-detail/<station id>/graphs/week?resolution=hour" \
+  | jq '.resolution, .current[0]'
+```
+
 ## Contributing
 
 Contributions are welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the
