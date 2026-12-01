@@ -40,8 +40,8 @@ pub struct TableFootprint {
     pub heap_bytes: u64,
     /// `pg_indexes_size`: every index of the relation.
     pub index_bytes: u64,
-    /// `pg_stat_user_tables.n_live_tup`: an **estimate** from the statistics
-    /// collector, not a `count(*)`.
+    /// `pg_stat_user_tables.n_live_tup`, or `pg_class.reltuples` while the
+    /// collector has not seen the relation yet: an **estimate**, never a `count(*)`.
     pub row_estimate: i64,
     /// `pg_stat_user_tables.n_dead_tup`: rows still occupying space until
     /// vacuum rewrites the relation.

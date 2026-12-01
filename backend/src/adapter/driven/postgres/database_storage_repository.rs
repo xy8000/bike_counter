@@ -27,12 +27,18 @@ const DATABASE_SIZE_SQL: &str = "SELECT pg_database_size(current_database())::bi
 /// Every user table in `public`, biggest first. `pg_stat_user_tables` is joined
 /// from the left so a relation without a statistics entry is still reported (its
 /// counters read as 0 / `NULL`).
+///
+/// The row count prefers the statistics collector's live estimate and falls back
+/// to the planner's `reltuples` while the collector has no entry for the relation
+/// — which is the normal state right after a restore or a `CREATE TABLE ... AS`,
+/// where `n_live_tup` reads 0 until the next flush, and would otherwise show a
+/// multi-gigabyte table as having no rows.
 const TABLE_SIZES_SQL: &str = "\
 SELECT c.relname,
        pg_total_relation_size(c.oid)::bigint,
        pg_relation_size(c.oid)::bigint,
        pg_indexes_size(c.oid)::bigint,
-       COALESCE(s.n_live_tup, 0)::bigint,
+       GREATEST(COALESCE(NULLIF(s.n_live_tup, 0), c.reltuples), 0)::bigint,
        COALESCE(s.n_dead_tup, 0)::bigint,
        s.last_autovacuum
 FROM pg_class c

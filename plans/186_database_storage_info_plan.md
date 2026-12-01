@@ -112,6 +112,23 @@ table total add up to 100 %. Documented with utoipa, included in the contract te
   non-zero size, `measurements` listed, shares sum to ~100 %, no request before the dialog
   opens, and an intercepted 500 renders `Unavailable` while the bikes summary stays.
 
+### Row estimate
+
+`n_live_tup` is the statistics collector's live count and is the number the panel shows — but it reads
+`0` until the collector has an entry for the relation, which is exactly the state right after a restore
+or a `CREATE TABLE` (and it was what made the first CI run fail: `ANALYZE` + 500 rows still reported 0).
+The query therefore falls back to the planner's `reltuples`, which `ANALYZE` and autovacuum maintain
+synchronously:
+
+```sql
+GREATEST(COALESCE(NULLIF(s.n_live_tup, 0), c.reltuples), 0)::bigint
+```
+
+Known limitation, accepted: a table that was emptied but whose last `ANALYZE`/`VACUUM` predates the
+delete can still report the old `reltuples` while `n_dead_tup` shows the deletions. The alternative —
+showing `≈ 0 rows` for a multi-gigabyte table after a restore — is worse for the question this panel
+answers.
+
 ## Verification
 
 ```

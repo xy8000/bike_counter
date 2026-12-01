@@ -244,7 +244,8 @@ pub struct TableStorageDto {
     /// Every index of the table (`pg_indexes_size`).
     #[schema(example = 1300000000u64)]
     pub index_bytes: u64,
-    /// Estimated live rows (`pg_stat_user_tables.n_live_tup`), not a `count(*)`.
+    /// Estimated live rows (`pg_stat_user_tables.n_live_tup`, falling back to the
+    /// planner's `reltuples` before the collector has seen the relation), never a `count(*)`.
     #[schema(example = 42000000)]
     pub row_estimate: i64,
     /// Rows still occupying space until vacuum rewrites the relation.
