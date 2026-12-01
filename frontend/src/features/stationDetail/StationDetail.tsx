@@ -8,13 +8,8 @@ import { useTrendSettings } from '../settings/TrendSettingsContext'
 import { TimeframeSettingsControls } from '../settings/TimeframeSettingsControls'
 import { useTimeframeSettings } from '../settings/useTimeframeSettings'
 import type { ChannelRef, PeriodGraphs, StationDetailPage } from './types'
-import { effectiveResolution } from './resolution'
-import {
-  alignSeries,
-  timeframeSeries,
-  withResolutionHint,
-  type TimeframeConfig,
-} from './timeframes'
+import { graphsConfig, graphsSelection } from './graphsSelection'
+import { alignSeries, timeframeSeries, type TimeframeConfig } from './timeframes'
 import { ChannelPie } from './ChannelPie'
 import { DetailMap } from './DetailMap'
 import type { HourRadarSeries } from './HourRadar'
@@ -25,14 +20,7 @@ import { useStationGraphs } from './useStationGraphs'
 import { useStationMonthly } from './useStationMonthly'
 import { useStationOverviewStats } from './useStationOverviewStats'
 import { PageShellSkeleton } from './Skeletons'
-import {
-  graphsLink,
-  monthlyBody,
-  overviewBody,
-  perSeriesStatsBody,
-  statisticsBody,
-  timeframeConfig,
-} from './sections'
+import { monthlyBody, overviewBody, perSeriesStatsBody, statisticsBody } from './sections'
 
 /// Per-channel series for one timeframe: one series per channel (stacked into
 /// the current-period bar), plus the previous period per channel when the
@@ -168,7 +156,7 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
   const { channels } = page
   const [searchParams, setSearchParams] = useSearchParams()
   const settings = useTimeframeSettings(searchParams, setSearchParams)
-  const { timeframe, from, to, compare, isIndividual } = settings
+  const { compare, isIndividual } = settings
   const { excludeNewStations, setExcludeNewStations } = useTrendSettings()
 
   // A shared link carries the Bike-Trends flag (`exclude_new_stations=1`); sync
@@ -181,17 +169,12 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
     if (urlExclude !== null) setExcludeNewStations(urlExclude)
   }, [urlExclude, setExcludeNewStations])
 
-  // The stored level is resolved against the shell's capability payload. An
-  // explicitly stored level the source cannot serve is an impossible pair: the
-  // graphs link becomes `null` (no request) and the cards show the notice
-  // instead of a skeleton. With nothing stored the finest available level is
-  // derived, so the implicit default never blanks the page.
-  const resolution = effectiveResolution(settings.resolution, timeframe, from, to, page.resolutions)
-  const requestedGranularity = resolution.granularity
-  const graphLink =
-    resolution.valid && requestedGranularity
-      ? graphsLink(page._links, isIndividual, timeframe, from, to, requestedGranularity)
-      : null
+  // The stored level is resolved against the shell's capability payload; an
+  // impossible stored pair yields `graphLink: null`, so the cards issue no
+  // request and render the notice. With nothing stored the finest available
+  // level is derived.
+  const selection = graphsSelection(page._links, settings, page.resolutions)
+  const { resolution, graphLink } = selection
   const comparePrevious = compare && !isIndividual
 
   // Each stats card fetches its own sub-resource through the shell's links
@@ -204,17 +187,7 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
   const { data: graphs, error: graphsError } = useStationGraphs(graphLink, excludeNewStations)
   const { data: monthly, error: monthlyError } = useStationMonthly(page._links.monthly)
 
-  const cfg = withResolutionHint(
-    timeframeConfig(
-      isIndividual,
-      timeframe,
-      from,
-      to,
-      graphs?.resolution ?? requestedGranularity ?? 'day',
-    ),
-    requestedGranularity ?? 'day',
-    graphs?.resolution,
-  )
+  const cfg = graphsConfig(settings, selection, graphs?.resolution)
 
   const period = graphs
   // Overlap anchor: the start of the current period (or the previous period when

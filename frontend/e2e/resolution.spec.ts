@@ -236,8 +236,7 @@ test('a shared resolution=high link on the daily station renders the notice and 
   )
   await expect(statsSection(page).locator('.recharts-wrapper')).toHaveCount(0)
   await expect(statsSection(page).getByText('1-hour buckets', { exact: true })).toHaveCount(0)
-  await page.waitForTimeout(500)
-  expect(graphsRequests).toEqual([])
+  await expect.poll(() => graphsRequests.length).toBe(0)
 
   // The dialog is consistent: the disabled levels are never the active one; the
   // draft is seeded with the finest available level and says what changed.

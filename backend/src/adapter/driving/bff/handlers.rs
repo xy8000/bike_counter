@@ -621,7 +621,7 @@ pub async fn get_bff_station_detail_overview(
             )
         ),
         (status = 400, description = "Unknown timeframe", body = ErrorResponseDto),
-        (status = 409, description = "The requested resolution is not available for this period/source", body = ErrorResponseDto),
+        (status = 409, description = "The requested resolution is not available for the station's period/source", body = ErrorResponseDto),
         (status = 404, description = "Station not found", body = ErrorResponseDto),
         (status = 500, description = "Internal Server Error", body = ErrorResponseDto)
     )
@@ -1104,7 +1104,7 @@ pub async fn get_bff_stations_summary_overview(
             )
         ),
         (status = 400, description = "Invalid or missing bounds / exclude ids / unknown timeframe", body = ErrorResponseDto),
-        (status = 409, description = "The requested resolution is not available for this period/source", body = ErrorResponseDto),
+        (status = 409, description = "The requested resolution is not available for the selected stations' period/source", body = ErrorResponseDto),
         (status = 500, description = "Internal Server Error", body = ErrorResponseDto)
     )
 )]

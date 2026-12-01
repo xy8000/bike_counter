@@ -52,6 +52,12 @@ function capabilities(native: number | null = null): ResolutionCapabilities {
 
 const CAPS = capabilities()
 
+/// The tokens the individual option set offers for a span (the display split
+/// between the fixed periods, independent of availability).
+function individualTokens(from: string, to: string) {
+  return resolutionOptions('individual', from, to, CAPS).map((option) => option.granularity)
+}
+
 describe('resolutionOptions', () => {
   it('renders the period slots from the capability payload', () => {
     expect(resolutionOptions('day', null, null, CAPS).map((option) => option.granularity)).toEqual([
@@ -91,15 +97,11 @@ describe('resolutionOptions', () => {
   })
 
   it('picks the day set for a 1–2 day individual range', () => {
-    expect(
-      resolutionOptions('individual', '2024-01-01', '2024-01-02', CAPS).map((o) => o.granularity),
-    ).toEqual(['15m', '30m', 'hour'])
+    expect(individualTokens('2024-01-01', '2024-01-02')).toEqual(['15m', '30m', 'hour'])
   })
 
   it('uses the multi-year set beyond 366 days', () => {
-    expect(
-      resolutionOptions('individual', '2020-01-01', '2024-12-31', CAPS).map((o) => o.granularity),
-    ).toEqual(['week', 'month', 'quarter'])
+    expect(individualTokens('2020-01-01', '2024-12-31')).toEqual(['week', 'month', 'quarter'])
   })
 })
 
@@ -131,21 +133,15 @@ describe('resolutionOptions fixed sets', () => {
 
 describe('resolutionOptions individual spans', () => {
   it('picks the week set for a 3–7 day range', () => {
-    expect(
-      resolutionOptions('individual', '2024-01-01', '2024-01-07', CAPS).map((o) => o.granularity),
-    ).toEqual(['30m', 'hour', 'day'])
+    expect(individualTokens('2024-01-01', '2024-01-07')).toEqual(['30m', 'hour', 'day'])
   })
 
   it('picks the 30-day set for an 8–45 day range', () => {
-    expect(
-      resolutionOptions('individual', '2024-01-01', '2024-02-14', CAPS).map((o) => o.granularity),
-    ).toEqual(['hour', 'day', 'week'])
+    expect(individualTokens('2024-01-01', '2024-02-14')).toEqual(['hour', 'day', 'week'])
   })
 
   it('picks the year set for a 46–366 day range (incl. leap years)', () => {
-    expect(
-      resolutionOptions('individual', '2024-01-01', '2024-12-31', CAPS).map((o) => o.granularity),
-    ).toEqual(['day', 'week', 'month'])
+    expect(individualTokens('2024-01-01', '2024-12-31')).toEqual(['day', 'week', 'month'])
   })
 
   it('falls back to the week set when only one bound is present', () => {

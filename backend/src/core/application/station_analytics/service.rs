@@ -148,6 +148,40 @@ impl StationAnalyticsService {
             .max())
     }
 
+    /// Applies the requested resolution to a fixed-timeframe pair, rejects an
+    /// explicit token the period/source cannot serve (the picker disables it)
+    /// and clamps the absent-token default to the native width.
+    fn prepare_period_pair(
+        &self,
+        channel_ids: &[ChannelId],
+        timeframe: GraphTimeframe,
+        resolution: Option<GraphResolution>,
+        pair: &mut graphs::WindowPair,
+    ) -> Result<(), DomainError> {
+        graphs::apply_resolution(&mut pair.current, resolution);
+        graphs::apply_resolution(&mut pair.previous, resolution);
+        let native = self.native_resolution_seconds(channel_ids)?;
+        graphs::validate_resolution(timeframe, resolution, native)?;
+        graphs::clamp_to_native(&mut pair.current, native);
+        graphs::clamp_to_native(&mut pair.previous, native);
+        Ok(())
+    }
+
+    /// The custom-range variant: applies the token to the single window,
+    /// rejects a token finer than the source and clamps the derived default.
+    fn prepare_custom_window(
+        &self,
+        channel_ids: &[ChannelId],
+        resolution: Option<GraphResolution>,
+        window: &mut graphs::Window,
+    ) -> Result<(), DomainError> {
+        graphs::apply_resolution(window, resolution);
+        let native = self.native_resolution_seconds(channel_ids)?;
+        graphs::validate_custom_resolution(resolution, native)?;
+        graphs::clamp_to_native(window, native);
+        Ok(())
+    }
+
     /// The positioned stations inside `bounds`, excluding the given ids (the
     /// disabled stations the frontend grays out and keeps out of the
     /// aggregation). The bounds filter is pushed down into the repository, so a
@@ -633,15 +667,7 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
             GraphTimeframe::Last30Days => windows.last_30_days,
             GraphTimeframe::Year => windows.year,
         };
-        graphs::apply_resolution(&mut pair.current, resolution);
-        graphs::apply_resolution(&mut pair.previous, resolution);
-        // An explicitly requested (period, token) pair that the picker would
-        // disable is rejected; the clamp below only serves the absent-token
-        // default (5-minute day default, shared links without `resolution`).
-        let native = self.native_resolution_seconds(&channel_ids)?;
-        graphs::validate_resolution(timeframe, resolution, native)?;
-        graphs::clamp_to_native(&mut pair.current, native);
-        graphs::clamp_to_native(&mut pair.previous, native);
+        self.prepare_period_pair(&channel_ids, timeframe, resolution, &mut pair)?;
         graphs::period_graphs_per_channel(
             self.measurement_repository.as_ref(),
             &pair.current,
@@ -671,10 +697,7 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
             channel_ids,
         } = self.detail_scope(station_id)?;
         let mut current = graphs::custom_window(tz, from, to)?;
-        graphs::apply_resolution(&mut current, resolution);
-        let native = self.native_resolution_seconds(&channel_ids)?;
-        graphs::validate_custom_resolution(resolution, native)?;
-        graphs::clamp_to_native(&mut current, native);
+        self.prepare_custom_window(&channel_ids, resolution, &mut current)?;
         graphs::period_graphs_per_channel(
             self.measurement_repository.as_ref(),
             &current,
@@ -793,12 +816,7 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
             GraphTimeframe::Last30Days => windows.last_30_days,
             GraphTimeframe::Year => windows.year,
         };
-        graphs::apply_resolution(&mut pair.current, resolution);
-        graphs::apply_resolution(&mut pair.previous, resolution);
-        let native = self.native_resolution_seconds(&channel_ids)?;
-        graphs::validate_resolution(timeframe, resolution, native)?;
-        graphs::clamp_to_native(&mut pair.current, native);
-        graphs::clamp_to_native(&mut pair.previous, native);
+        self.prepare_period_pair(&channel_ids, timeframe, resolution, &mut pair)?;
         graphs::period_graphs_per_station(
             self.measurement_repository.as_ref(),
             &pair.current,
@@ -834,10 +852,7 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
         let tz: Tz = first.timezone.parse()?;
         let timezone = first.timezone.0.clone();
         let mut current = graphs::custom_window(tz, from, to)?;
-        graphs::apply_resolution(&mut current, resolution);
-        let native = self.native_resolution_seconds(&channel_ids)?;
-        graphs::validate_custom_resolution(resolution, native)?;
-        graphs::clamp_to_native(&mut current, native);
+        self.prepare_custom_window(&channel_ids, resolution, &mut current)?;
         graphs::period_graphs_per_station(
             self.measurement_repository.as_ref(),
             &current,

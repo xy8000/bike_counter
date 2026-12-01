@@ -67,7 +67,7 @@ export interface RadarPeriod {
 /// The graphs HATEOAS links both shells expose. `GRAPH_LINK_KEYS` maps a fixed
 /// timeframe to a key of the shared `DetailLinks` shape, so indexing has to be
 /// keyed by that full shape (the summary links are a structural subset).
-type GraphLinks = Record<keyof DetailLinks, string>
+export type GraphLinks = Record<keyof DetailLinks, string>
 
 /// The timeframe presentation config for the current selection: the fixed
 /// timeframes use their static config; an individual range derives its own, or

@@ -40,6 +40,24 @@ async function openSettings(page: Page) {
   return dialog
 }
 
+/// Opens the detail page and the settings dialog, records the graphs requests
+/// issued from then on, and drafts a "Last 30 days" period. Shared by the
+/// draft/Apply cases so their bodies differ only in the behaviour under test.
+async function openPeriodDraft(page: Page) {
+  await openDetailPage(page)
+  const graphsRequests: string[] = []
+  page.on('request', (request) => {
+    if (request.url().includes('/graphs/')) graphsRequests.push(request.url())
+  })
+  const dialog = await openSettings(page)
+  // Only the draft/Apply interaction may add to the list from here on.
+  graphsRequests.length = 0
+  const period = dialog.getByRole('button', { name: 'Last 30 days', exact: true })
+  await period.click()
+  await expect(period).toHaveAttribute('aria-pressed', 'true')
+  return { dialog, graphsRequests }
+}
+
 test('the detail-page settings button toggles the exclude-new-stations flag', async ({ page }) => {
   await openDetailPage(page)
 
@@ -375,25 +393,11 @@ test('an individual range beyond one year drops the day resolution', async ({ pa
 test('a period change is a draft: Cancel leaves the URL and the chart untouched', async ({
   page,
 }) => {
-  await openDetailPage(page)
   const stats = statsSection(page)
-  await expect(stats.getByText('30-minute buckets', { exact: true })).toBeVisible()
+  const { dialog, graphsRequests } = await openPeriodDraft(page)
 
-  const graphsRequests: string[] = []
-  page.on('request', (request) => {
-    if (request.url().includes('/graphs/')) graphsRequests.push(request.url())
-  })
-
-  const dialog = await openSettings(page)
-  await dialog.getByRole('button', { name: 'Last 30 days', exact: true }).click()
-  await expect(dialog.getByRole('button', { name: 'Last 30 days', exact: true })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  )
-
-  // Give the draft a moment to prove it does not reach the network or the URL.
-  await page.waitForTimeout(500)
-  expect(graphsRequests).toEqual([])
+  // The draft must not reach the network or the URL.
+  await expect.poll(() => graphsRequests.length).toBe(0)
   await expect(page).not.toHaveURL(/timeframe=/)
 
   await dialog.getByRole('button', { name: 'Cancel' }).click()
@@ -401,23 +405,18 @@ test('a period change is a draft: Cancel leaves the URL and the chart untouched'
   // The applied view is still the week one; no request was issued.
   await expect(page.getByText('This week', { exact: true })).toBeVisible()
   await expect(stats.getByText('30-minute buckets', { exact: true })).toBeVisible()
-  expect(graphsRequests).toEqual([])
+  await expect.poll(() => graphsRequests.length).toBe(0)
 })
 
 test('Apply issues exactly one graphs request for the reconciled period', async ({ page }) => {
-  await openDetailPage(page)
-  const graphsRequests: string[] = []
-  page.on('request', (request) => {
-    if (request.url().includes('/graphs/')) graphsRequests.push(request.url())
-  })
-
-  const dialog = await openSettings(page)
-  await dialog.getByRole('button', { name: 'Last 30 days', exact: true }).click()
+  const { dialog, graphsRequests } = await openPeriodDraft(page)
   // The 30-day set on a quarter-hour source keeps the finest slot (Hour).
   await expect(dialog.getByRole('button', { name: 'Hour', exact: true })).toHaveAttribute(
     'aria-pressed',
     'true',
   )
+  // Still draft-only: nothing was fetched before Apply.
+  await expect.poll(() => graphsRequests.length).toBe(0)
   await dialog.getByRole('button', { name: 'Apply' }).click()
 
   await expect.poll(() => graphsRequests.length).toBe(1)

@@ -125,12 +125,14 @@ export function SettingsDialog({
 
   const chooseTimeframe = (timeframe: Timeframe) => {
     setDraft((current) => {
-      const range =
-        timeframe === 'individual'
-          ? current.timeframe === 'individual' && current.from && current.to
-            ? { from: current.from, to: current.to }
-            : defaultIndividualRange()
-          : { from: null, to: null }
+      let range: { from: string | null; to: string | null }
+      if (timeframe !== 'individual') {
+        range = { from: null, to: null }
+      } else if (current.timeframe === 'individual' && current.from && current.to) {
+        range = { from: current.from, to: current.to }
+      } else {
+        range = defaultIndividualRange()
+      }
       const views = resolutionOptionViews(timeframe, range.from, range.to, capabilities)
       return {
         ...current,

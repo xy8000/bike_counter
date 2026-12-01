@@ -222,9 +222,8 @@ export function effectiveResolution(
   capabilities: ResolutionCapabilities | null | undefined,
 ): EffectiveResolution {
   const views = resolutionOptionViews(timeframe, from, to, capabilities)
-  const available = views.filter((view) => !view.disabled)
   if (!stored) {
-    const finest = available[0] ?? null
+    const finest = views.find((view) => !view.disabled) ?? null
     return {
       level: finest?.level ?? null,
       granularity: finest?.granularity ?? null,
