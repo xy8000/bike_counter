@@ -571,6 +571,8 @@ async fn openapi_contains_bff_paths_schemas_and_tag() {
         "/api/bff/storage",
         "/api/bff/data-sources",
         "/api/bff/data-sources/{id}",
+        "/api/bff/data-sources/{id}/stations",
+        "/api/bff/data-sources/{id}/status",
         "/api/bff/data-sources/{id}/imports",
         "/api/bff/station-detail/{id}",
         "/api/bff/station-detail/{id}/overview",
@@ -618,12 +620,33 @@ async fn openapi_contains_bff_paths_schemas_and_tag() {
         "BffDataSourceImportDto",
         "BffDataSourceImportsDto",
         "BffDataSourceImportsQueryParams",
+        "BffDataSourceStationsDto",
+        "BffDataSourceStatusDto",
     ] {
         assert!(
             schemas.contains_key(schema),
             "OpenAPI document should contain schema {schema}"
         );
     }
+
+    // `has_full_current_year` is tri-state: an expired answer is `null`, so the
+    // schema must document the null instead of advertising a boolean that
+    // generated clients would read as a verified negative.
+    let coverage = &schemas["BffDataSourceDetailDto"]["properties"]["has_full_current_year"];
+    assert!(
+        coverage["nullable"].as_bool().unwrap_or(false)
+            || coverage["type"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(|value| value.as_str() == Some("null")))
+            || coverage["anyOf"].as_array().is_some_and(|types| types
+                .iter()
+                .any(|value| value["type"].as_str() == Some("null"))),
+        "has_full_current_year must be nullable (tri-state), got {coverage}"
+    );
+    assert!(
+        schema_documents(&schemas["BffDataSourceDetailDto"], "coverage_checked_until"),
+        "BffDataSourceDetailDto should document when the coverage answer expires"
+    );
 
     // The resolution affordance is part of the contract: the graphs payload
     // documents what it actually bucketed by, and the detail shell its native
@@ -1722,7 +1745,7 @@ async fn data_sources_overview_lists_each_source_with_counts() {
 }
 
 #[tokio::test]
-async fn data_source_detail_returns_stations_and_badge_flags() {
+async fn data_source_detail_returns_badge_flags_and_the_computation_time() {
     let app = TestApp::new();
     let (status, body) = app
         .get_json(&format!(
@@ -1738,7 +1761,39 @@ async fn data_source_detail_returns_stations_and_badge_flags() {
     assert_eq!(body["has_historical"], false);
     assert_eq!(body["has_real_time"], false);
     assert_eq!(body["has_full_current_year"], false);
+    assert_eq!(
+        body["coverage_checked_until"], "2026-10-01T00:00:00Z",
+        "the payload dates the coverage answer so the UI can say when it was last checked"
+    );
     assert_eq!(body["image_url"], "");
+    assert_eq!(
+        body["aggregates_computed_at"], "2026-09-03T08:00:00Z",
+        "the payload says when its aggregates were computed"
+    );
+    assert!(
+        body.get("stations").is_none(),
+        "the map stations have their own endpoint now (the map must not wait for this payload)"
+    );
+    assert_eq!(body["last_import"], serde_json::Value::Null);
+    assert_eq!(
+        body["imported_until"],
+        serde_json::Value::Null,
+        "the sample source has no import watermark yet"
+    );
+}
+
+#[tokio::test]
+async fn data_source_stations_returns_the_map_markers() {
+    let app = TestApp::new();
+    let (status, body) = app
+        .get_json(&format!(
+            "/api/bff/data-sources/{}/stations",
+            fixtures::DATA_SOURCE_ID_A
+        ))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "Münster", "the map's accessible label");
     let stations = body["stations"]
         .as_array()
         .expect("stations should be an array");
@@ -1749,12 +1804,60 @@ async fn data_source_detail_returns_stations_and_badge_flags() {
     );
     assert_eq!(stations[0]["name"], "Münster station");
     assert!(stations[0]["latitude"].is_number());
-    assert_eq!(body["last_import"], serde_json::Value::Null);
-    assert_eq!(
-        body["imported_until"],
-        serde_json::Value::Null,
-        "the sample source has no import watermark yet"
-    );
+    assert_eq!(stations[0]["status"], "active");
+}
+
+#[tokio::test]
+async fn data_source_stations_unknown_source_is_not_found() {
+    let app = TestApp::new();
+    let (status, _) = app
+        .get_json(&format!(
+            "/api/bff/data-sources/{}/stations",
+            Uuid::new_v4()
+        ))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn data_source_status_returns_the_newest_run() {
+    let app = TestApp::new();
+    let (status, body) = app
+        .get_json(&format!(
+            "/api/bff/data-sources/{}/status",
+            fixtures::DATA_SOURCE_ID_A
+        ))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    let run = &body["last_import"];
+    assert_eq!(run["status"], "FAILED", "the mock's newest run failed");
+    assert_eq!(run["error_count"], 2);
+    assert!(run["started_at"].is_string());
+}
+
+#[tokio::test]
+async fn data_source_status_unknown_source_is_not_found() {
+    let app = TestApp::new();
+    let (status, _) = app
+        .get_json(&format!("/api/bff/data-sources/{}/status", Uuid::new_v4()))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_data_source_sections_are_live_and_not_stored() {
+    let app = TestApp::new();
+    for path in ["", "/stations", "/status"] {
+        let uri = format!("/api/bff/data-sources/{}{path}", fixtures::DATA_SOURCE_ID_A);
+        let response = app.send(axum::http::Method::GET, &uri).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri} should return 200");
+        assert_eq!(
+            response.headers().get("cache-control").unwrap(),
+            "no-store",
+            "{uri} is live and must not be cached"
+        );
+    }
 }
 
 #[tokio::test]

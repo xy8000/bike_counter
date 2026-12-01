@@ -15,6 +15,16 @@ export function formatTimestamp(iso: string | null): string {
   return date.toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' })
 }
 
+/// Calendar month (`Dezember 2026`) for month-granular labels such as the
+/// coverage answer's expiry. A missing/unparsable instant renders a neutral
+/// fallback so the label never claims a month it does not know.
+export function formatMonth(iso: string | null): string {
+  if (!iso) return 'an earlier month'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return 'an earlier month'
+  return date.toLocaleDateString(LOCALE, { month: 'long', year: 'numeric' })
+}
+
 /// Full date reference (`31.12.1998`) for chart tooltips.
 export function formatFullDate(time: number): string {
   return new Date(time).toLocaleDateString(LOCALE, {

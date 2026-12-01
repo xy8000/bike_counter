@@ -46,6 +46,8 @@ const ALLOWED_BFF_URLS = [
   `/api/bff/assets/${STATION_ID}/content`,
   '/api/bff/data-sources',
   `/api/bff/data-sources/${STATION_ID}`,
+  `/api/bff/data-sources/${STATION_ID}/stations`,
+  `/api/bff/data-sources/${STATION_ID}/status`,
   `/api/bff/data-sources/${STATION_ID}/imports?offset=0&limit=50`,
 ] as const
 

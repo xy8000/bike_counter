@@ -1,6 +1,12 @@
 import { safePathSegment } from '../../lib/apiUrl'
 import { getJson } from '../../lib/bff'
-import type { DataSourceDetail, DataSourceImports, DataSourceSummary } from './types'
+import type {
+  DataSourceDetail,
+  DataSourceImports,
+  DataSourceStations,
+  DataSourceStatus,
+  DataSourceSummary,
+} from './types'
 
 /// The data-sources overview (one section per configured data source).
 export async function fetchDataSources(): Promise<DataSourceSummary[]> {
@@ -8,9 +14,21 @@ export async function fetchDataSources(): Promise<DataSourceSummary[]> {
   return data.items
 }
 
-/// The detail payload of one data source (stats + badges + map stations).
+/// The detail payload of one data source (stats + badges, no map stations).
 export async function fetchDataSourceDetail(id: string): Promise<DataSourceDetail> {
   return getJson<DataSourceDetail>(`/api/bff/data-sources/${safePathSegment(id)}`)
+}
+
+/// The map slice of one data source (name + positioned stations). Its own
+/// request so the map renders without waiting for the aggregate payload.
+export async function fetchDataSourceStations(id: string): Promise<DataSourceStations> {
+  return getJson<DataSourceStations>(`/api/bff/data-sources/${safePathSegment(id)}/stations`)
+}
+
+/// The live run of one data source (newest run + its counters). Polled while an
+/// import runs instead of re-reading the aggregate payload every 5 s.
+export async function fetchDataSourceStatus(id: string): Promise<DataSourceStatus> {
+  return getJson<DataSourceStatus>(`/api/bff/data-sources/${safePathSegment(id)}/status`)
 }
 
 /// Default page size of the import-run history. The API keeps its own default of

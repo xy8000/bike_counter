@@ -212,3 +212,43 @@ test('top-bar link reaches the data-sources overview from the map', async ({ pag
   await expect(page).toHaveURL(/\/data-sources$/)
   await expect(page.getByRole('heading', { name: /Data sources/ })).toBeVisible()
 })
+
+/// Issue #67: the map and the import table must not wait for the aggregate
+/// payload. The aggregate request is held open until the map and the table have
+/// been asserted, so the staging is proven instead of merely being fast.
+test('the map and the import table render before the aggregate payload resolves', async ({
+  page,
+}) => {
+  let releaseDetail!: () => void
+  const detailHeld = new Promise<void>((resolve) => {
+    releaseDetail = resolve
+  })
+  // Matches only `GET /api/bff/data-sources/{id}` — not `/stations`, `/status`
+  // or the `/imports` page.
+  await page.route(/\/api\/bff\/data-sources\/[0-9a-f-]+$/, async (route) => {
+    await detailHeld
+    await route.continue()
+  })
+
+  await page.getByRole('link', { name: /Münster/ }).click()
+  await expect(page).toHaveURL(/\/data-sources\/[0-9a-f-]+/)
+
+  // The map markers come from their own endpoint and are already painted.
+  const map = page.getByLabel('Münster stations map')
+  await expect(map).toBeVisible()
+  await expect(map.locator('img').first()).toBeVisible()
+
+  // The import table has its own request, which started in parallel.
+  await expect(page.getByTestId('import-run-row').first()).toBeVisible()
+
+  // The aggregate payload is still pending: no Data-Overview yet.
+  await expect(page.getByRole('heading', { name: 'Data overview' })).toHaveCount(0)
+
+  releaseDetail()
+
+  // Once it resolves the stats appear — the map and the table stay put.
+  await expect(page.getByRole('heading', { name: 'Data overview' })).toBeVisible()
+  await expect(page.getByText('Numbers as of', { exact: false })).toBeVisible()
+  await expect(map).toBeVisible()
+  await expect(page.getByTestId('import-run-row').first()).toBeVisible()
+})

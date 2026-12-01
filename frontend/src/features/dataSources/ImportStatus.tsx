@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { CircleCheck, CircleX, Loader2, X } from 'lucide-react'
+import { CircleCheck, CircleHelp, CircleX, Loader2, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { formatMonth } from '../../lib/format'
 import type { DataSourceDetail, DataSourceImport } from './types'
 
 /// Formats a whole-second duration (`3m 12s`, `1h 5m`, …).
@@ -54,22 +55,55 @@ export function ImportStatus({ import: run }: Readonly<{ import: DataSourceImpor
   )
 }
 
+/// One feature badge: available, a checked negative, or (only for the coverage
+/// claim) not checked any more.
+type FeatureState = 'available' | 'missing' | 'not-checked'
+
 /// The three feature badges, showing both what the source offers and what it
 /// lacks (so a missing capability is visible instead of just absent).
+///
+/// The current-year coverage is tri-state: once its stored answer has expired
+/// the badge says when it was last checked instead of claiming a negative that
+/// was never verified (a snapshot from 30 November must not render "No full
+/// current year coverage" on 1 December).
 export function FeatureBadges({ detail }: Readonly<{ detail: DataSourceDetail }>) {
-  const badges: { label: string; available: boolean }[] = [
-    { label: 'Historical data', available: detail.has_historical },
-    { label: 'Real-time data', available: detail.has_real_time },
-    { label: 'Full current year coverage', available: detail.has_full_current_year },
+  const badges: { label: string; state: FeatureState }[] = [
+    { label: 'Historical data', state: detail.has_historical ? 'available' : 'missing' },
+    { label: 'Real-time data', state: detail.has_real_time ? 'available' : 'missing' },
+    {
+      label: 'Full current year coverage',
+      state:
+        detail.has_full_current_year === null
+          ? 'not-checked'
+          : detail.has_full_current_year
+            ? 'available'
+            : 'missing',
+    },
   ]
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {badges.map(({ label, available }) =>
-        available ? (
-          <Badge key={label}>
-            <CircleCheck aria-hidden="true" className="h-3 w-3" /> {label}
-          </Badge>
-        ) : (
+      {badges.map(({ label, state }) => {
+        if (state === 'available') {
+          return (
+            <Badge key={label}>
+              <CircleCheck aria-hidden="true" className="h-3 w-3" /> {label}
+            </Badge>
+          )
+        }
+        if (state === 'not-checked') {
+          return (
+            <Badge
+              key={label}
+              variant="outline"
+              className="text-muted-foreground"
+              title="The stored coverage answer does not cover the current month"
+            >
+              <CircleHelp aria-hidden="true" className="h-3 w-3" /> Not checked since{' '}
+              {formatMonth(detail.coverage_checked_until)}
+            </Badge>
+          )
+        }
+        return (
           <Badge
             key={label}
             variant="outline"
@@ -78,8 +112,8 @@ export function FeatureBadges({ detail }: Readonly<{ detail: DataSourceDetail }>
           >
             <X aria-hidden="true" className="h-3 w-3" /> No {label.toLowerCase()}
           </Badge>
-        ),
-      )}
+        )
+      })}
     </div>
   )
 }

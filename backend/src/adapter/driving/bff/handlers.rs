@@ -25,12 +25,13 @@ use crate::adapter::driving::bff::cache::{CachePolicy, cached_json};
 use crate::adapter::driving::bff::dto::{
     ActionDto, AsOfQueryParams, BffDataSourceDetailDto, BffDataSourceImportDto,
     BffDataSourceImportsDto, BffDataSourceImportsQueryParams, BffDataSourceListDto,
-    BffDataSourceListItemDto, BffStationQueryParams, BffStationSummaryQueryParams, ChannelRefDto,
-    DatabaseStorageDto, GlobalSummaryDto, GlobalSummaryQueryParams, MonthlyTotalsDto,
-    PeriodGraphsDto, SidebarShellDto, SidebarStationDto, SidebarStatsDto, StationDetailPageDto,
-    StationIdentityDto, StationMapDto, StationMapListDto, StationOverviewDto,
-    StationOverviewStatsDto, StationSearchDto, StationStatusDto, StationSummaryDto,
-    StationsSummaryOverviewDto, StationsSummaryPageDto, SummaryPeriodGraphsDto, VersionDto,
+    BffDataSourceListItemDto, BffDataSourceStationsDto, BffDataSourceStatusDto,
+    BffStationQueryParams, BffStationSummaryQueryParams, ChannelRefDto, DatabaseStorageDto,
+    GlobalSummaryDto, GlobalSummaryQueryParams, MonthlyTotalsDto, PeriodGraphsDto, SidebarShellDto,
+    SidebarStationDto, SidebarStatsDto, StationDetailPageDto, StationIdentityDto, StationMapDto,
+    StationMapListDto, StationOverviewDto, StationOverviewStatsDto, StationSearchDto,
+    StationStatusDto, StationSummaryDto, StationsSummaryOverviewDto, StationsSummaryPageDto,
+    SummaryPeriodGraphsDto, VersionDto,
 };
 use crate::adapter::driving::rest::dto::{ErrorResponseDto, LinkDto};
 use crate::adapter::driving::rest::handlers::{AppState, blocking, map_domain_error};
@@ -1400,9 +1401,30 @@ pub async fn get_bff_data_sources(
     Ok(cached_json(&dto, CachePolicy::NoStore, &headers))
 }
 
+/// The positioned counting stations of a source as map markers. Only stations
+/// with coordinates can be placed on the detail map.
+fn positioned_stations(stations: &[CountingStation]) -> Vec<StationMapDto> {
+    stations
+        .iter()
+        .filter_map(|station| {
+            station.coordinates.map(|coords| StationMapDto {
+                id: station.id.0,
+                name: station.name.0.clone(),
+                latitude: coords.latitude,
+                longitude: coords.longitude,
+                status: StationStatusDto::from(station.status),
+            })
+        })
+        .collect()
+}
+
 /// The data-source detail page (`GET /api/bff/data-sources/{id}`): the large
-/// logo URL, the source's positioned stations (map), the Data-Overview facts and
-/// the feature badges.
+/// logo URL, the Data-Overview facts and the feature badges.
+///
+/// The aggregates come from the read model the import job fills, so this is a
+/// primary-key read; the map stations have their own endpoint
+/// (`/api/bff/data-sources/{id}/stations`) and the live run its own
+/// (`/status`), so neither waits for this payload.
 #[utoipa::path(
     get,
     path = "/api/bff/data-sources/{id}",
@@ -1434,21 +1456,6 @@ pub async fn get_bff_data_source_detail(
 
     let image_url = data_source_image_url(&state, detail.data_source.logo_asset_id).await?;
 
-    // Only positioned stations can be placed on the detail map.
-    let stations = detail
-        .stations
-        .iter()
-        .filter_map(|station| {
-            station.coordinates.map(|coords| StationMapDto {
-                id: station.id.0,
-                name: station.name.0.clone(),
-                latitude: coords.latitude,
-                longitude: coords.longitude,
-                status: StationStatusDto::from(station.status),
-            })
-        })
-        .collect();
-
     let warnings = detail.last_import_warnings;
     let errors = detail.last_import_errors;
     let last_import = detail
@@ -1462,7 +1469,6 @@ pub async fn get_bff_data_source_detail(
         image_url,
         station_count: detail.station_count,
         channel_count: detail.channel_count,
-        stations,
         last_updated_at: detail.data_source.last_updated_at,
         imported_until: detail.data_source.imported_until,
         first_data_at: detail.first_data_at,
@@ -1470,7 +1476,90 @@ pub async fn get_bff_data_source_detail(
         has_historical: detail.has_historical,
         has_real_time: detail.has_real_time,
         has_full_current_year: detail.has_full_current_year,
+        coverage_checked_until: detail.coverage_checked_until,
         last_import,
+        aggregates_computed_at: detail.aggregates_computed_at,
+    };
+    Ok(cached_json(&dto, CachePolicy::NoStore, &headers))
+}
+
+/// The map slice of one data source
+/// (`GET /api/bff/data-sources/{id}/stations`): the source's name (the map's
+/// accessible label) and its positioned stations.
+#[utoipa::path(
+    get,
+    path = "/api/bff/data-sources/{id}/stations",
+    tag = "BFF API",
+    params(
+        ("id" = Uuid, Path, description = "Data source UUID")
+    ),
+    responses(
+        (status = 200, description = "Data-source map stations", body = BffDataSourceStationsDto,
+            headers(
+                ("Cache-Control" = String, description = "no-store (live response, must not be cached)"),
+                ("ETag" = String, description = "Strong ETag (SHA-256 of the serialized body)")
+            )
+        ),
+        (status = 404, description = "Data source not found", body = ErrorResponseDto),
+        (status = 500, description = "Internal Server Error", body = ErrorResponseDto)
+    )
+)]
+pub async fn get_bff_data_source_stations(
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    State(state): State<AppState>,
+) -> Result<Response, (StatusCode, Json<ErrorResponseDto>)> {
+    let service = state.data_source_analytics_service.clone();
+    let data_source_id = data_source_vo::Id(id);
+    let slice = blocking(move || service.stations(data_source_id))
+        .await
+        .map_err(map_domain_error)?;
+
+    let dto = BffDataSourceStationsDto {
+        id: slice.data_source_id,
+        name: slice.name,
+        stations: positioned_stations(&slice.stations),
+    };
+    Ok(cached_json(&dto, CachePolicy::NoStore, &headers))
+}
+
+/// The live run of one data source
+/// (`GET /api/bff/data-sources/{id}/status`): the newest run plus its
+/// warning/error counters. Three indexed lookups — the page polls this every
+/// 5 s while an import runs instead of re-reading the aggregate payload.
+#[utoipa::path(
+    get,
+    path = "/api/bff/data-sources/{id}/status",
+    tag = "BFF API",
+    params(
+        ("id" = Uuid, Path, description = "Data source UUID")
+    ),
+    responses(
+        (status = 200, description = "Data-source live run status", body = BffDataSourceStatusDto,
+            headers(
+                ("Cache-Control" = String, description = "no-store (live response, must not be cached)"),
+                ("ETag" = String, description = "Strong ETag (SHA-256 of the serialized body)")
+            )
+        ),
+        (status = 404, description = "Data source not found", body = ErrorResponseDto),
+        (status = 500, description = "Internal Server Error", body = ErrorResponseDto)
+    )
+)]
+pub async fn get_bff_data_source_status(
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    State(state): State<AppState>,
+) -> Result<Response, (StatusCode, Json<ErrorResponseDto>)> {
+    let service = state.data_source_analytics_service.clone();
+    let data_source_id = data_source_vo::Id(id);
+    let last_import = blocking(move || service.last_import(data_source_id))
+        .await
+        .map_err(map_domain_error)?;
+
+    let dto = BffDataSourceStatusDto {
+        id,
+        last_import: last_import
+            .map(|status| import_run_dto(status.run, status.warnings, status.errors)),
     };
     Ok(cached_json(&dto, CachePolicy::NoStore, &headers))
 }

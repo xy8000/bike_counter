@@ -10,6 +10,7 @@
 pub mod asset_repository;
 pub mod channel_repository;
 pub mod counting_station_repository;
+pub mod data_source_analytics_repository;
 pub mod data_source_repository;
 pub mod database_storage_repository;
 pub mod health_check;
@@ -25,6 +26,7 @@ pub mod provider_message_repository;
 pub use asset_repository::PostgresAssetRepository;
 pub use channel_repository::PostgresChannelRepository;
 pub use counting_station_repository::PostgresCountingStationRepository;
+pub use data_source_analytics_repository::PostgresDataSourceAnalyticsRepository;
 pub use data_source_repository::PostgresDataSourceRepository;
 pub use database_storage_repository::PostgresDatabaseStorageRepository;
 pub use health_check::PostgresHealthCheck;

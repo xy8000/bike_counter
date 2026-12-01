@@ -59,6 +59,18 @@ pub trait ChannelRepository {
                 .to_string(),
         ))
     }
+
+    /// Number of channels of one data source.
+    ///
+    /// The default counts [`Self::channel_ids_by_data_source_id`]; the Postgres
+    /// adapter overrides it with a single `COUNT(*)` join so the count never
+    /// materialises every channel row of the source.
+    fn count_by_data_source_id(
+        &self,
+        data_source_id: crate::core::domain::counting_stations::counting_station::value_objects::DataSourceId,
+    ) -> Result<usize, DomainError> {
+        Ok(self.channel_ids_by_data_source_id(data_source_id)?.len())
+    }
 }
 
 #[cfg(test)]

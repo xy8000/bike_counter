@@ -194,6 +194,15 @@ Machine consumers get two HTTP surfaces plus a bulk export:
   Postgres catalogs, so a total can be cross-checked against
   `pg_database_size(...)` / `pg_total_relation_size(...)` in `psql` (the pretty
   `\l+` / `\dt+` columns use `pg_size_pretty`, whose unit promotion differs).
+  The **per-data-source aggregates** behind the detail page are a stored read
+  model: the data-source job computes them once when a run finishes
+  (`data_source_analytics`, written after the run is finalized), so
+  `/api/bff/data-sources/{id}` is a primary-key read and the numbers carry the
+  `aggregates_computed_at` instant they describe. The page's three sections are
+  separate requests — the detail aggregates, the map stations
+  (`/api/bff/data-sources/{id}/stations`) and the import history — so the map and
+  the table render without waiting for the aggregate payload, and the live run
+  status is polled on its own cheap endpoint (`/status`).
 
 The complete endpoint reference (parameters, schemas, examples) is served by
 Swagger-UI at <http://localhost:8080/swagger-ui/>. The backend port is published

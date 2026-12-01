@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   fetchDataSourceDetail,
   fetchDataSourceImports,
+  fetchDataSourceStations,
+  fetchDataSourceStatus,
   fetchDataSources,
   IMPORT_PAGE_SIZE,
   IMPORT_PAGE_SIZE_MAX,
@@ -11,7 +13,13 @@ import {
   parsePageParam,
   parsePageSizeParam,
 } from './api'
-import type { DataSourceDetail, DataSourceImports, DataSourceSummary } from './types'
+import type {
+  DataSourceDetail,
+  DataSourceImports,
+  DataSourceStations,
+  DataSourceStatus,
+  DataSourceSummary,
+} from './types'
 
 const SUMMARY: DataSourceSummary = {
   id: 'ms',
@@ -31,7 +39,6 @@ const DETAIL: DataSourceDetail = {
   image_url: '/logos/ms.png',
   station_count: 2,
   channel_count: 4,
-  stations: [],
   last_updated_at: '2026-01-01T10:00:00Z',
   imported_until: null,
   first_data_at: null,
@@ -39,8 +46,18 @@ const DETAIL: DataSourceDetail = {
   has_historical: true,
   has_real_time: true,
   has_full_current_year: false,
+  coverage_checked_until: '2027-01-01T00:00:00Z',
   last_import: null,
+  aggregates_computed_at: '2026-01-01T10:05:00Z',
 }
+
+const STATIONS: DataSourceStations = {
+  id: 'ms',
+  name: 'Münster',
+  stations: [{ id: 'st1', name: 'A-Station', latitude: 51.9, longitude: 7.6, status: 'active' }],
+}
+
+const STATUS: DataSourceStatus = { id: 'ms', last_import: null }
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -93,6 +110,58 @@ describe('dataSources api', () => {
           'Refusing to use unsafe path segment',
         )
       }
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('fetchDataSourceStations', () => {
+    it('fetches the map slice from its own endpoint', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(ok(STATIONS))
+      vi.stubGlobal('fetch', fetchMock)
+
+      const stations = await fetchDataSourceStations('ms')
+
+      expect(fetchMock).toHaveBeenCalledWith('/api/bff/data-sources/ms/stations')
+      expect(stations).toEqual(STATIONS)
+    })
+
+    it('rejects when the stations endpoint fails', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('nope', { status: 500 })))
+
+      await expect(fetchDataSourceStations('ms')).rejects.toThrow(
+        '/api/bff/data-sources/ms/stations responded with 500',
+      )
+    })
+
+    it('refuses a tainted id without issuing a request', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(ok(STATIONS))
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(fetchDataSourceStations('ms/imports')).rejects.toThrow(
+        'Refusing to use unsafe path segment',
+      )
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('fetchDataSourceStatus', () => {
+    it('fetches the live run from its own endpoint', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(ok(STATUS))
+      vi.stubGlobal('fetch', fetchMock)
+
+      const status = await fetchDataSourceStatus('ms')
+
+      expect(fetchMock).toHaveBeenCalledWith('/api/bff/data-sources/ms/status')
+      expect(status).toEqual(STATUS)
+    })
+
+    it('refuses a tainted id without issuing a request', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(ok(STATUS))
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(fetchDataSourceStatus('../stations')).rejects.toThrow(
+        'Refusing to use unsafe path segment',
+      )
       expect(fetchMock).not.toHaveBeenCalled()
     })
   })

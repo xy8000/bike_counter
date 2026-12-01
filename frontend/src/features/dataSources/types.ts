@@ -57,8 +57,6 @@ export interface DataSourceDetail {
   image_url: string
   station_count: number
   channel_count: number
-  /// The positioned counting stations of the data source (map markers).
-  stations: DataSourceMapStation[]
   last_updated_at: string | null
   /// The incremental import watermark: everything on/before this timestamp has
   /// been imported. `null` means "not yet imported" (full re-import).
@@ -69,6 +67,30 @@ export interface DataSourceDetail {
   last_data_at: string | null
   has_historical: boolean
   has_real_time: boolean
-  has_full_current_year: boolean
+  /// `true`/`false` only while the stored coverage answer still covers the
+  /// current month; `null` means it was last checked up to
+  /// `coverage_checked_until` and has not been re-verified since.
+  has_full_current_year: boolean | null
+  /// End of the local month the coverage answer covers (the instant it stops
+  /// being reported). `null` when no answer was recorded.
+  coverage_checked_until: string | null
+  last_import: DataSourceImport | null
+  /// When the aggregates above were computed. They only change after an import,
+  /// so this is what the overview's "as of" label shows.
+  aggregates_computed_at: string
+}
+
+/// The map slice of a data source (`GET /api/bff/data-sources/{id}/stations`).
+export interface DataSourceStations {
+  id: string
+  /// The source's name (the map's accessible label).
+  name: string
+  /// The positioned counting stations of the data source (map markers).
+  stations: DataSourceMapStation[]
+}
+
+/// The live run of a data source (`GET /api/bff/data-sources/{id}/status`).
+export interface DataSourceStatus {
+  id: string
   last_import: DataSourceImport | null
 }

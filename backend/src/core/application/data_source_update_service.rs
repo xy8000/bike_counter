@@ -26,6 +26,7 @@ use crate::core::domain::data_source::import_run_port::DataImportRunRepository;
 use crate::core::domain::data_source::provider_message::ProviderMessageSeverity;
 use crate::core::domain::data_source::provider_message_port::ProviderMessageStore;
 use crate::core::domain::data_source::repository_port::DataSourceRepository;
+use crate::core::domain::data_source_analytics::DataSourceAnalyticsReadModelPort;
 use crate::core::domain::error::DomainError;
 use crate::core::domain::jobs::job::{Job, JobStatus};
 use crate::core::domain::jobs::repository_port::JobRepository;
@@ -70,6 +71,9 @@ pub struct DataSourceUpdateService {
     instance_id: Uuid,
     /// Used to snapshot the run's warning/error counts; `None` in unit tests.
     provider_message_store: Option<Arc<dyn ProviderMessageStore + Send + Sync>>,
+    /// The per-source analytics read model refreshed at the end of a successful
+    /// run (issue #67); `None` in runs that do not wire analytics.
+    read_model: Option<Arc<dyn DataSourceAnalyticsReadModelPort + Send + Sync>>,
 }
 
 impl DataSourceUpdateService {
@@ -91,6 +95,7 @@ impl DataSourceUpdateService {
             runtimes,
             instance_id,
             provider_message_store: None,
+            read_model: None,
         }
     }
 
@@ -102,6 +107,45 @@ impl DataSourceUpdateService {
     ) -> Self {
         self.provider_message_store = Some(store);
         self
+    }
+
+    /// Enables the per-source analytics read model that is refreshed after each
+    /// successful source run (and invalidated after a failed/cancelled one).
+    pub fn with_read_model(
+        mut self,
+        read_model: Arc<dyn DataSourceAnalyticsReadModelPort + Send + Sync>,
+    ) -> Self {
+        self.read_model = Some(read_model);
+        self
+    }
+
+    /// Recomputes the source's analytics snapshot after its run was finalized.
+    /// Best-effort: the numbers are a read model, so a failure is logged and the
+    /// next detail read falls back to computing them itself — it must never fail
+    /// an import that succeeded (same policy as the rollup refresh).
+    fn preload_read_model(&self, data_source_id: DataSourceId, run_id: Uuid) {
+        let Some(read_model) = &self.read_model else {
+            return;
+        };
+        if let Err(error) = read_model.preload(data_source_id, run_id) {
+            tracing::error!(
+                "Failed to preload the analytics read model of {data_source_id:?} after run \
+                 {run_id}: {error:?}"
+            );
+        }
+    }
+
+    /// Marks the source's stored analytics snapshot stale after an import that
+    /// changed data without finishing cleanly. Best-effort, logged only.
+    fn invalidate_read_model(&self, data_source_id: DataSourceId) {
+        let Some(read_model) = &self.read_model else {
+            return;
+        };
+        if let Err(error) = read_model.invalidate(data_source_id) {
+            tracing::error!(
+                "Failed to invalidate the analytics read model of {data_source_id:?}: {error:?}"
+            );
+        }
     }
 
     /// Decides whether the data-source update job should run now and executes
@@ -562,6 +606,10 @@ impl DataSourceUpdateService {
                 {
                     tracing::error!("Failed to finish import run {run_id}: {error:?}");
                 }
+                // The run is finalized (status, facts, bounds and success
+                // marker written), so the aggregate snapshot it feeds can be
+                // computed from its final numbers.
+                self.preload_read_model(data_source_id, run_id);
                 Ok(())
             }
             Err(DomainError::Cancelled) => {
@@ -598,6 +646,10 @@ impl DataSourceUpdateService {
                 ) {
                     tracing::error!("Failed to fail import run {run_id}: {run_error:?}");
                 }
+                // A cancelled import is not preloaded: it did not produce a
+                // complete set of numbers. It may still have written rows, so
+                // the stored snapshot is invalidated for the next read.
+                self.invalidate_read_model(data_source_id);
                 Ok(())
             }
             Err(error) => {
@@ -623,6 +675,9 @@ impl DataSourceUpdateService {
                         "Failed to record FAILED status for {data_source_id:?}: {status_error:?}"
                     );
                 }
+                // A failed run must not overwrite a good snapshot, but whatever
+                // it wrote before failing makes the stored numbers suspect.
+                self.invalidate_read_model(data_source_id);
                 Err(error)
             }
         }
@@ -3041,5 +3096,181 @@ mod tests {
 
             assert_eq!(job_repo.jobs().len(), 2);
         });
+    }
+
+    // -- Analytics read model preload (issue #67) ------------------------------
+
+    /// Records the read-model calls the job makes, so a test can assert *when*
+    /// the snapshot is preloaded (success only) and invalidated (failure and
+    /// cancellation).
+    #[derive(Default)]
+    struct RecordingReadModel {
+        preloads: Mutex<Vec<(DataSourceId, Uuid)>>,
+        invalidations: Mutex<Vec<DataSourceId>>,
+        fail_preload: bool,
+    }
+
+    impl RecordingReadModel {
+        fn failing() -> Self {
+            Self {
+                fail_preload: true,
+                ..Self::default()
+            }
+        }
+
+        fn preloads(&self) -> Vec<(DataSourceId, Uuid)> {
+            self.preloads.lock().unwrap().clone()
+        }
+
+        fn invalidations(&self) -> Vec<DataSourceId> {
+            self.invalidations.lock().unwrap().clone()
+        }
+    }
+
+    impl DataSourceAnalyticsReadModelPort for RecordingReadModel {
+        fn preload(&self, id: DataSourceId, run_id: Uuid) -> Result<(), DomainError> {
+            self.preloads.lock().unwrap().push((id, run_id));
+            if self.fail_preload {
+                return Err(DomainError::Database("preload failed".to_string()));
+            }
+            Ok(())
+        }
+
+        fn invalidate(&self, id: DataSourceId) -> Result<(), DomainError> {
+            self.invalidations.lock().unwrap().push(id);
+            Ok(())
+        }
+    }
+
+    /// A job service wired to a recording read model (and an explicit import-run
+    /// repository, so a test can inspect the run the job finalized).
+    fn service_recording(
+        job_repo: Arc<MockJobRepository>,
+        data_source_repo: Arc<MockDataSourceRepository>,
+        import_runs: Arc<MemoryImportRunRepository>,
+        runtimes: Vec<DataSourceRuntime>,
+        read_model: Arc<RecordingReadModel>,
+    ) -> DataSourceUpdateService {
+        service_with_import_runs(job_repo, data_source_repo, import_runs, runtimes)
+            .with_read_model(read_model)
+    }
+
+    #[test]
+    fn a_successful_source_run_preloads_its_finalized_run() {
+        let t0 = DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let job_repo = Arc::new(MockJobRepository::new(Vec::new()));
+        let import_runs = Arc::new(MemoryImportRunRepository::default());
+        let read_model = Arc::new(RecordingReadModel::default());
+        let service = service_recording(
+            job_repo.clone(),
+            Arc::new(MockDataSourceRepository::new(vec![data_source()])),
+            import_runs.clone(),
+            vec![measured_runtime(t0)],
+            read_model.clone(),
+        );
+
+        service.run_if_due();
+
+        assert_eq!(job_repo.jobs()[0].status, JobStatus::Finished);
+        let preloads = read_model.preloads();
+        assert_eq!(preloads.len(), 1, "exactly one preload per successful run");
+        let stored_run = import_runs.runs.lock().unwrap()[0].clone();
+        assert_eq!(
+            preloads[0],
+            (stored_run.data_source_id, stored_run.id),
+            "the preload names the run the job just finalized"
+        );
+        assert!(
+            stored_run.finished_at.is_some(),
+            "the run is finalized before it is preloaded"
+        );
+        assert!(read_model.invalidations().is_empty());
+    }
+
+    #[test]
+    fn a_failed_source_run_invalidates_without_preloading() {
+        let job_repo = Arc::new(MockJobRepository::new(Vec::new()));
+        let read_model = Arc::new(RecordingReadModel::default());
+        let provider: Arc<dyn DataProvider> = Arc::new(FailingProvider);
+        let service = service_recording(
+            job_repo.clone(),
+            Arc::new(MockDataSourceRepository::new(vec![data_source()])),
+            Arc::new(MemoryImportRunRepository::default()),
+            vec![runtime(provider)],
+            read_model.clone(),
+        );
+
+        service.run_if_due();
+
+        assert!(read_model.preloads().is_empty(), "no preload on failure");
+        assert_eq!(
+            read_model.invalidations(),
+            vec![DataSourceId(DataSource::id_from_name("Münster"))],
+            "a failed run marks the stored snapshot stale"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_source_run_invalidates_without_preloading() {
+        let t0 = DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let job_repo = Arc::new(MockJobRepository::new(Vec::new()));
+        let read_model = Arc::new(RecordingReadModel::default());
+        let job = running_job(DATA_SOURCE_UPDATE_JOB_TYPE, Utc::now());
+        job_repo.insert(job.clone()).unwrap();
+        job_repo.request_cancellation(job.id).unwrap();
+
+        let service = service_recording(
+            job_repo.clone(),
+            Arc::new(MockDataSourceRepository::new(vec![data_source()])),
+            Arc::new(MemoryImportRunRepository::default()),
+            vec![measured_runtime(t0)],
+            read_model.clone(),
+        );
+
+        let outcome = service.run_updates(job.id);
+        service.finalize(job.id, &job.name, outcome);
+
+        assert_eq!(
+            job_repo.find_by_id(job.id).unwrap().unwrap().status,
+            JobStatus::Cancelled
+        );
+        assert!(
+            read_model.preloads().is_empty(),
+            "a cancelled run did not produce complete numbers"
+        );
+        assert_eq!(
+            read_model.invalidations().len(),
+            1,
+            "a cancelled run still changed data, so the row is stale"
+        );
+    }
+
+    #[test]
+    fn a_failing_preload_does_not_fail_the_successful_run() {
+        let t0 = DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let job_repo = Arc::new(MockJobRepository::new(Vec::new()));
+        let read_model = Arc::new(RecordingReadModel::failing());
+        let service = service_recording(
+            job_repo.clone(),
+            Arc::new(MockDataSourceRepository::new(vec![data_source()])),
+            Arc::new(MemoryImportRunRepository::default()),
+            vec![measured_runtime(t0)],
+            read_model.clone(),
+        );
+
+        service.run_if_due();
+
+        assert_eq!(
+            job_repo.jobs()[0].status,
+            JobStatus::Finished,
+            "a read-model failure must not fail the import"
+        );
+        assert_eq!(read_model.preloads().len(), 1);
     }
 }
