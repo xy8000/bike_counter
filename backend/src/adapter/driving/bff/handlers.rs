@@ -26,11 +26,11 @@ use crate::adapter::driving::bff::dto::{
     ActionDto, AsOfQueryParams, BffDataSourceDetailDto, BffDataSourceImportDto,
     BffDataSourceImportsDto, BffDataSourceImportsQueryParams, BffDataSourceListDto,
     BffDataSourceListItemDto, BffStationQueryParams, BffStationSummaryQueryParams, ChannelRefDto,
-    GlobalSummaryDto, GlobalSummaryQueryParams, MonthlyTotalsDto, PeriodGraphsDto, SidebarShellDto,
-    SidebarStationDto, SidebarStatsDto, StationDetailPageDto, StationIdentityDto, StationMapDto,
-    StationMapListDto, StationOverviewDto, StationOverviewStatsDto, StationSearchDto,
-    StationStatusDto, StationSummaryDto, StationsSummaryOverviewDto, StationsSummaryPageDto,
-    SummaryPeriodGraphsDto, VersionDto,
+    DatabaseStorageDto, GlobalSummaryDto, GlobalSummaryQueryParams, MonthlyTotalsDto,
+    PeriodGraphsDto, SidebarShellDto, SidebarStationDto, SidebarStatsDto, StationDetailPageDto,
+    StationIdentityDto, StationMapDto, StationMapListDto, StationOverviewDto,
+    StationOverviewStatsDto, StationSearchDto, StationStatusDto, StationSummaryDto,
+    StationsSummaryOverviewDto, StationsSummaryPageDto, SummaryPeriodGraphsDto, VersionDto,
 };
 use crate::adapter::driving::rest::dto::{ErrorResponseDto, LinkDto};
 use crate::adapter::driving::rest::handlers::{AppState, blocking, map_domain_error};
@@ -762,6 +762,43 @@ pub async fn get_bff_version() -> Json<VersionDto> {
     Json(VersionDto {
         version: env!("CARGO_PKG_VERSION").to_string(),
     })
+}
+
+/// The storage footprint shown in the header info dialog: the whole database
+/// plus its biggest tables, in bytes.
+///
+/// The sizes come from the Postgres catalogs, so the request is a handful of
+/// catalog reads regardless of how many measurements the tables hold. A role
+/// that may not read the catalogs answers `503` (the dialog shows
+/// "Unavailable"), never a generic `500`.
+#[utoipa::path(
+    get,
+    path = "/api/bff/storage",
+    tag = "BFF API",
+    responses(
+        (status = 200, description = "Database storage footprint: total size plus the biggest tables (bytes)", body = DatabaseStorageDto,
+            headers(
+                ("Cache-Control" = String, description = "public, max-age=60, stale-while-revalidate=300 (sizes move slowly)"),
+                ("ETag" = String, description = "Strong ETag (SHA-256 of the serialized body)")
+            )
+        ),
+        (status = 503, description = "The database role may not read the storage catalogs", body = ErrorResponseDto),
+        (status = 500, description = "Internal Server Error", body = ErrorResponseDto)
+    )
+)]
+pub async fn get_bff_database_storage(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<Response, (StatusCode, Json<ErrorResponseDto>)> {
+    let service = state.database_storage_service.clone();
+    let footprint = blocking(move || service.footprint())
+        .await
+        .map_err(map_domain_error)?;
+    Ok(cached_json(
+        &DatabaseStorageDto::from(footprint),
+        CachePolicy::ShortLived,
+        &headers,
+    ))
 }
 
 /// Builds the identity block the two station "shell" payloads share

@@ -44,6 +44,7 @@ use uuid::Uuid;
 
 use crate::adapter::driving::rest::{RestApiAdapter, RestApiConfig};
 use crate::core::application::counting_station_service::CountingStationService;
+use crate::core::application::database_storage_service::DatabaseStorageService;
 use crate::core::application::persistent_state_service::PersistentStateService;
 use crate::core::application::provider_message_service::ProviderMessageService;
 use crate::core::application::station_analytics::StationAnalyticsService;
@@ -53,11 +54,11 @@ use fixtures::sample_job_repository;
 use mocks::{
     MockDataSourceRepository, MockJobRepository, mock_health_service, sample_asset_service,
     sample_asset_storage, sample_channel_service, sample_counting_station_service,
-    sample_data_source_analytics_service, sample_data_source_service, sample_job_service,
-    sample_measurement_service, sample_opendata_service, sample_opendata_storage,
-    sample_persistent_state_service, sample_provider_health_cache,
-    sample_provider_health_cache_for, sample_provider_message_service,
-    sample_station_analytics_service,
+    sample_data_source_analytics_service, sample_data_source_service,
+    sample_database_storage_service, sample_job_service, sample_measurement_service,
+    sample_opendata_service, sample_opendata_storage, sample_persistent_state_service,
+    sample_provider_health_cache, sample_provider_health_cache_for,
+    sample_provider_message_service, sample_station_analytics_service,
 };
 
 /// The admin token configured by the `*_admin` constructors.
@@ -148,6 +149,7 @@ impl TestApp {
             sample_data_source_service(MockDataSourceRepository::default()),
             sample_job_service(sample_job_repository()),
             mock_health_service(HealthStatus::Up),
+            sample_database_storage_service(),
             sample_provider_health_cache(),
             persistent_state_service,
             sample_provider_message_service(),
@@ -175,6 +177,7 @@ impl TestApp {
             sample_data_source_service(MockDataSourceRepository::default()),
             sample_job_service(sample_job_repository()),
             mock_health_service(HealthStatus::Up),
+            sample_database_storage_service(),
             sample_provider_health_cache(),
             sample_persistent_state_service(),
             provider_message_service,
@@ -202,6 +205,7 @@ impl TestApp {
             sample_data_source_service(MockDataSourceRepository::default()),
             sample_job_service(sample_job_repository()),
             mock_health_service(HealthStatus::Up),
+            sample_database_storage_service(),
             sample_provider_health_cache(),
             sample_persistent_state_service(),
             sample_provider_message_service(),
@@ -229,6 +233,7 @@ impl TestApp {
             sample_data_source_service(MockDataSourceRepository::default()),
             sample_job_service(sample_job_repository()),
             mock_health_service(HealthStatus::Up),
+            sample_database_storage_service(),
             sample_provider_health_cache(),
             sample_persistent_state_service(),
             sample_provider_message_service(),
@@ -266,6 +271,38 @@ impl TestApp {
         health_service: Arc<HealthService>,
         config: RestApiConfig,
     ) -> Self {
+        Self::with_all_services(
+            job_repository,
+            data_source_repository,
+            health_service,
+            config,
+            sample_database_storage_service(),
+        )
+    }
+
+    /// Builds a read-only router with a custom database-storage service (the BFF
+    /// storage test drives the "catalogs unreadable" path with it).
+    pub fn with_database_storage_service(
+        database_storage_service: Arc<DatabaseStorageService>,
+    ) -> Self {
+        Self::with_all_services(
+            sample_job_repository(),
+            MockDataSourceRepository::default(),
+            mock_health_service(HealthStatus::Up),
+            RestApiConfig::default(),
+            database_storage_service,
+        )
+    }
+
+    /// The shared tail of every in-memory router: the real adapter over the mock
+    /// repositories, with the database-storage service injected.
+    fn with_all_services(
+        job_repository: MockJobRepository,
+        data_source_repository: MockDataSourceRepository,
+        health_service: Arc<HealthService>,
+        config: RestApiConfig,
+        database_storage_service: Arc<DatabaseStorageService>,
+    ) -> Self {
         // `/health/providers` reports the informational indicators of the same
         // health service, so a test that configures providers sees them there.
         let provider_health = sample_provider_health_cache_for(health_service.clone());
@@ -276,6 +313,7 @@ impl TestApp {
             sample_data_source_service(data_source_repository),
             sample_job_service(job_repository),
             health_service,
+            database_storage_service,
             provider_health,
             sample_persistent_state_service(),
             sample_provider_message_service(),
@@ -304,6 +342,7 @@ impl TestApp {
             sample_data_source_service(MockDataSourceRepository::default()),
             sample_job_service(sample_job_repository()),
             mock_health_service(HealthStatus::Up),
+            sample_database_storage_service(),
             sample_provider_health_cache(),
             sample_persistent_state_service(),
             sample_provider_message_service(),

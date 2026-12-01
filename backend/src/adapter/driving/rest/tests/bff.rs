@@ -16,7 +16,7 @@ use crate::adapter::driving::rest::tests::TestApp;
 use crate::adapter::driving::rest::tests::fixtures;
 use crate::adapter::driving::rest::tests::mocks::{
     MockChannelRepository, MockCountingStationRepository, MockDataSourceRepository,
-    MockMeasurementRepository,
+    MockMeasurementRepository, unavailable_database_storage_service,
 };
 use crate::core::application::counting_station_service::CountingStationService;
 use crate::core::application::station_analytics::StationAnalyticsService;
@@ -428,6 +428,111 @@ async fn bff_live_endpoints_are_not_stored() {
 }
 
 // ---------------------------------------------------------------------------
+// Database storage: GET /api/bff/storage
+// ---------------------------------------------------------------------------
+
+/// The sample footprint's totals (see `fixtures::sample_database_footprint`):
+/// ten user tables, three of them `< 1 MB` so the eight-row cut is exercised.
+const SAMPLE_DATABASE_BYTES: u64 = 3_600_000_000;
+const SAMPLE_TABLE_BYTES: u64 = 3_408_550_000;
+const SAMPLE_MEASUREMENT_BYTES: u64 = 3_400_000_000;
+const SAMPLE_OTHER_TABLES_BYTES: u64 = 1_830_000;
+
+#[tokio::test]
+async fn bff_storage_reports_raw_bytes_and_the_biggest_tables() {
+    let app = TestApp::new();
+    let (status, body) = app.get_json("/api/bff/storage").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["database_size_bytes"], SAMPLE_DATABASE_BYTES);
+    assert_eq!(
+        body["table_size_bytes"], SAMPLE_TABLE_BYTES,
+        "the table total covers every user table"
+    );
+    assert_eq!(body["table_count"], 10);
+    assert_eq!(
+        body["other_tables_bytes"], SAMPLE_OTHER_TABLES_BYTES,
+        "the two smallest tables collapse into one sum"
+    );
+
+    let tables = body["tables"]
+        .as_array()
+        .expect("tables should be an array");
+    assert_eq!(tables.len(), 8, "only the biggest tables are listed");
+
+    let measurements = &tables[0];
+    assert_eq!(measurements["name"], "measurements");
+    assert_eq!(measurements["total_bytes"], SAMPLE_MEASUREMENT_BYTES);
+    assert_eq!(measurements["heap_bytes"], 2_100_000_000u64);
+    assert_eq!(measurements["index_bytes"], 1_300_000_000u64);
+    assert_eq!(measurements["row_estimate"], 42_000_000);
+    assert_eq!(measurements["dead_tuples"], 0);
+    assert_eq!(measurements["last_autovacuum"], "2024-01-01T12:00:00Z");
+
+    let sizes: Vec<u64> = tables
+        .iter()
+        .map(|table| table["total_bytes"].as_u64().unwrap())
+        .collect();
+    assert!(
+        sizes.windows(2).all(|pair| pair[0] >= pair[1]),
+        "tables are ordered biggest first: {sizes:?}"
+    );
+
+    // The numbers are bytes, never a preformatted size string.
+    for table in tables {
+        assert!(
+            table["total_bytes"].is_u64(),
+            "total_bytes is a raw integer"
+        );
+        assert!(
+            table.get("total_size").is_none(),
+            "the API must not ship a formatted size"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bff_storage_is_cached_but_can_be_revalidated() {
+    let app = TestApp::new();
+    let response = app.send(axum::http::Method::GET, "/api/bff/storage").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get("cache-control").unwrap(),
+        "public, max-age=60, stale-while-revalidate=300",
+        "catalog sizes move slowly"
+    );
+    let etag = response
+        .headers()
+        .get("etag")
+        .expect("the storage payload should carry a strong ETag")
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let not_modified = app
+        .send_with_header(
+            axum::http::Method::GET,
+            "/api/bff/storage",
+            "if-none-match",
+            &etag,
+        )
+        .await;
+    assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+}
+
+#[tokio::test]
+async fn bff_storage_reports_unavailable_when_the_catalogs_cannot_be_read() {
+    // A deployment whose database role lacks the catalog privileges is a
+    // capability gap, not an internal failure: the dialog renders "Unavailable".
+    let app = TestApp::with_database_storage_service(unavailable_database_storage_service());
+    let (status, body) = app.get_json("/api/bff/storage").await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "This information is unavailable");
+}
+
+// ---------------------------------------------------------------------------
 // OpenAPI
 // ---------------------------------------------------------------------------
 
@@ -463,6 +568,7 @@ async fn openapi_contains_bff_paths_schemas_and_tag() {
         "/api/bff/stations/summary",
         "/api/bff/global-summary",
         "/api/bff/version",
+        "/api/bff/storage",
         "/api/bff/data-sources",
         "/api/bff/data-sources/{id}",
         "/api/bff/data-sources/{id}/imports",
@@ -495,6 +601,8 @@ async fn openapi_contains_bff_paths_schemas_and_tag() {
         "ActionDto",
         "GlobalSummaryDto",
         "VersionDto",
+        "DatabaseStorageDto",
+        "TableStorageDto",
         "StationsSummaryPageDto",
         "SummaryStationDto",
         "StationsSummaryOverviewDto",
@@ -534,6 +642,42 @@ async fn openapi_contains_bff_paths_schemas_and_tag() {
         schema_documents(&schemas["StationsSummaryPageDto"], "resolution_seconds"),
         "StationsSummaryPageDto should document the coarsest native resolution"
     );
+
+    // The storage payload documents the raw byte fields (the frontend formats
+    // them) plus the per-table context rows the dialog renders.
+    for (schema, fields) in [
+        (
+            "DatabaseStorageDto",
+            &[
+                "database_size_bytes",
+                "table_size_bytes",
+                "table_count",
+                "tables",
+                "other_tables_bytes",
+            ][..],
+        ),
+        (
+            "TableStorageDto",
+            &[
+                "name",
+                "total_bytes",
+                "heap_bytes",
+                "index_bytes",
+                "row_estimate",
+                "dead_tuples",
+                "last_autovacuum",
+            ][..],
+        ),
+    ] {
+        for field in fields {
+            assert!(
+                schemas[schema]["properties"]
+                    .as_object()
+                    .is_some_and(|properties| properties.contains_key(*field)),
+                "{schema} should document {field}"
+            );
+        }
+    }
 
     // The paginated import history documents its offset/limit query parameters
     // and the page metadata in the response schema.

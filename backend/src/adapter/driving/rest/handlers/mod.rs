@@ -40,6 +40,7 @@ use crate::core::domain::data_source::service_port::DataSourceServicePort;
 use crate::core::domain::data_source::service_port::PersistentStateServicePort;
 use crate::core::domain::data_source::service_port::ProviderMessageServicePort;
 use crate::core::domain::data_source_analytics::DataSourceAnalyticsServicePort;
+use crate::core::domain::database_storage::service_port::DatabaseStorageServicePort;
 use crate::core::domain::error::DomainError;
 use crate::core::domain::health::service_port::HealthServicePort;
 use crate::core::domain::jobs::service_port::JobServicePort;
@@ -56,6 +57,8 @@ pub struct AppState {
     pub job_service: Arc<dyn JobServicePort + Send + Sync>,
     /// Readiness gates on this one only (Postgres).
     pub health_service: Arc<dyn HealthServicePort + Send + Sync>,
+    /// Database storage footprint (header info dialog); cached in the service.
+    pub database_storage_service: Arc<dyn DatabaseStorageServicePort + Send + Sync>,
     /// Informational provider/storage reachability; never gates readiness.
     pub provider_health: Arc<ProviderHealthCache>,
     pub persistent_state_service: Arc<dyn PersistentStateServicePort + Send + Sync>,
@@ -109,6 +112,19 @@ pub(crate) fn map_domain_error(error: DomainError) -> (StatusCode, Json<ErrorRes
                 error: format!("Invalid request: {}", message),
             }),
         ),
+        // A capability the deployment does not provide (e.g. the database role
+        // may not read the storage catalogs): 503 with a fixed sentence, the
+        // detailed reason only goes to the log.
+        DomainError::Unavailable(reason) => {
+            tracing::warn!("Capability unavailable: {reason}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorResponseDto {
+                    error: "This information is unavailable".to_string(),
+                }),
+            )
+        }
+
         // `Cancelled` is internal control flow for the job worker loops; it must
         // never reach the REST boundary. Log it defensively and return a generic
         // error rather than leaking internals.

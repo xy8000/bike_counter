@@ -13,8 +13,30 @@ const SUMMARY: GlobalSummary = {
   last_update: '2026-01-02T12:00:00Z',
 }
 
+/// The storage block of the info dialog fetches on open; a URL-aware stub keeps
+/// every summary fetch working without spelling it out in each test.
+const STORAGE = {
+  database_size_bytes: 3_650_722_201,
+  table_size_bytes: 3_400_000_000,
+  table_count: 1,
+  tables: [
+    {
+      name: 'measurements',
+      total_bytes: 3_400_000_000,
+      heap_bytes: 2_100_000_000,
+      index_bytes: 1_300_000_000,
+      row_estimate: 42_000_000,
+      dead_tuples: 0,
+      last_autovacuum: '2026-09-03T04:12:00Z',
+    },
+  ],
+  other_tables_bytes: 0,
+}
+
 function renderTopBar(fetchImpl: (url: string) => Promise<Response> | Response) {
-  const fetchMock = vi.fn(fetchImpl)
+  const fetchMock = vi.fn((url: string) =>
+    url === '/api/bff/storage' ? ok(STORAGE) : fetchImpl(url),
+  )
   vi.stubGlobal('fetch', fetchMock)
   const onOpenSearch = vi.fn()
   const utils = render(
@@ -67,6 +89,8 @@ describe('TopBar', () => {
     fireEvent.click(timestampButton)
     expect(screen.getByRole('heading', { name: 'Global summary' })).toBeInTheDocument()
     expect(screen.getByText('Bikes / last day')).toBeInTheDocument()
+    // The info dialog also carries the storage footprint.
+    expect(await screen.findByText('measurements')).toBeInTheDocument()
   })
 
   it('shows the unavailable text when the summary request fails', async () => {

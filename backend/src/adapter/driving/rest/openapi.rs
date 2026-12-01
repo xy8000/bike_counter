@@ -2,7 +2,8 @@ use utoipa::OpenApi;
 
 use crate::adapter::driving::bff::{
     __path_get_bff_asset_content, __path_get_bff_data_source_detail,
-    __path_get_bff_data_source_imports, __path_get_bff_data_sources, __path_get_bff_global_summary,
+    __path_get_bff_data_source_imports, __path_get_bff_data_sources,
+    __path_get_bff_database_storage, __path_get_bff_global_summary,
     __path_get_bff_station_detail_graphs, __path_get_bff_station_detail_monthly,
     __path_get_bff_station_detail_overview, __path_get_bff_station_detail_page,
     __path_get_bff_station_overview, __path_get_bff_station_overview_stats,
@@ -12,13 +13,13 @@ use crate::adapter::driving::bff::{
     __path_get_bff_stations_summary_page, __path_get_bff_version, __path_list_bff_stations,
     ActionDto, AsOfQueryParams, BffDataSourceDetailDto, BffDataSourceImportDto,
     BffDataSourceImportsDto, BffDataSourceImportsQueryParams, BffDataSourceListDto,
-    BffDataSourceListItemDto, ChannelRefDto, ChannelTotalDto, GlobalSummaryDto,
+    BffDataSourceListItemDto, ChannelRefDto, ChannelTotalDto, DatabaseStorageDto, GlobalSummaryDto,
     GlobalSummaryQueryParams, HourTotalDto, MetricDto, MonthlyTotalsDto, PerChannelSeriesDto,
     PerStationSeriesDto, PeriodGraphsDto, SidebarShellDto, SidebarStationDto,
     SidebarStationStatsDto, SidebarStatsDto, StationDetailPageDto, StationMapDto,
     StationMapListDto, StationOverviewDto, StationOverviewStatsDto, StationSearchDto,
     StationSummaryDto, StationsSummaryOverviewDto, StationsSummaryPageDto, SummaryPeriodGraphsDto,
-    SummaryStationDto, TimeBucketDto, Trend, VersionDto, WeekdayTotalDto,
+    SummaryStationDto, TableStorageDto, TimeBucketDto, Trend, VersionDto, WeekdayTotalDto,
 };
 use crate::adapter::driving::rest::dto::{
     ApiRootDto, CancelJobRequestDto, ChannelDto, ChannelListDto, CountingStationDto,
@@ -62,6 +63,7 @@ use crate::adapter::driving::rest::handlers::{
         get_bff_stations_search,
         get_bff_global_summary,
         get_bff_version,
+        get_bff_database_storage,
         get_bff_station_overview,
         get_bff_station_overview_stats,
         get_bff_station_detail_page,
@@ -131,6 +133,8 @@ use crate::adapter::driving::rest::handlers::{
             StationSearchDto,
             GlobalSummaryDto,
             VersionDto,
+            DatabaseStorageDto,
+            TableStorageDto,
             GlobalSummaryQueryParams,
             StationOverviewDto,
             StationOverviewStatsDto,

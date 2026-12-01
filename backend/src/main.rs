@@ -10,10 +10,10 @@ use crate::adapter::driven::data_provider_factory::DataProviderFactoryImpl;
 use crate::adapter::driven::opendata_file_generator::OpendataFileGenerator;
 use crate::adapter::driven::postgres::{
     PostgresAssetRepository, PostgresChannelRepository, PostgresCountingStationRepository,
-    PostgresDataSourceRepository, PostgresHealthCheck, PostgresImportRunRepository,
-    PostgresJobRepository, PostgresMeasurementRepository, PostgresOpenDataFileRepository,
-    PostgresOpenDataMeasurementReader, PostgresPersistentStateRepository,
-    PostgresProviderMessageRepository, create_pool_with,
+    PostgresDataSourceRepository, PostgresDatabaseStorageRepository, PostgresHealthCheck,
+    PostgresImportRunRepository, PostgresJobRepository, PostgresMeasurementRepository,
+    PostgresOpenDataFileRepository, PostgresOpenDataMeasurementReader,
+    PostgresPersistentStateRepository, PostgresProviderMessageRepository, create_pool_with,
 };
 use crate::adapter::driven::provider_handles::ProviderHandles;
 use crate::adapter::driven::s3_asset_storage::{AssetStorageHealth, S3AssetStorage};
@@ -28,6 +28,7 @@ use crate::core::application::data_import_service::DataImportService;
 use crate::core::application::data_source_analytics_service::DataSourceAnalyticsService;
 use crate::core::application::data_source_service::DataSourceService;
 use crate::core::application::data_source_update_service::DataSourceUpdateService;
+use crate::core::application::database_storage_service::DatabaseStorageService;
 use crate::core::application::job_reconciliation_service::JobReconciliationService;
 use crate::core::application::job_service::JobService;
 use crate::core::application::measurement_rollup_service::MeasurementRollupService;
@@ -414,6 +415,12 @@ fn main() {
         health_service.clone(),
     ));
 
+    // Database storage footprint for the header info dialog: read from the
+    // Postgres catalogs and reused for a short TTL (sizes move slowly).
+    let database_storage_service = Arc::new(DatabaseStorageService::with_default_ttl(Arc::new(
+        PostgresDatabaseStorageRepository::new(&pool),
+    )));
+
     // HTTP policy: the admin token (absent => the mutating routes do not exist)
     // and the global concurrency limit that bounds queued blocking work.
     let rest_config = RestApiConfig::new(
@@ -439,6 +446,7 @@ fn main() {
         data_source_service,
         job_service,
         health_service,
+        database_storage_service,
         provider_health,
         persistent_state_service,
         provider_message_service,
