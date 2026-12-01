@@ -116,7 +116,7 @@ export function ImportHistory({ dataSourceId }: Readonly<{ dataSourceId: string 
             </p>
           )}
           <label className="flex items-center gap-2 text-sm text-muted-foreground">
-            Rows per page
+            Rows per page{' '}
             <select
               aria-label="Rows per page"
               className="rounded-md border bg-background px-2 py-1 text-sm text-foreground"

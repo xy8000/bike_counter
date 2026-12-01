@@ -248,8 +248,8 @@ describe('ImportHistory', () => {
     await waitFor(() => expect(currentSearch).toBe('?page_size=25'))
 
     // No hidden client state: the URL is the only place the choice lives.
-    expect(localStorage.length).toBe(0)
-    expect(sessionStorage.length).toBe(0)
+    expect(localStorage).toHaveLength(0)
+    expect(sessionStorage).toHaveLength(0)
     expect(document.cookie).toBe('')
   })
 

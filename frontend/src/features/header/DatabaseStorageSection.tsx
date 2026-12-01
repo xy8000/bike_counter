@@ -23,7 +23,7 @@ function tableDetail(table: DatabaseStorageTable): string {
 /// Bar width of one row, as a percentage of the table total. Clamped to a
 /// visible minimum so a tiny table still shows a sliver instead of nothing.
 function barWidth(bytes: number, total: number): number {
-  if (!(total > 0)) return 0
+  if (!Number.isFinite(total) || total <= 0) return 0
   return Math.min(100, Math.max(2, (bytes / total) * 100))
 }
 

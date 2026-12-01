@@ -204,6 +204,33 @@ export function DataSourceDetail() {
     stations.reload()
   }, [detail, stations])
 
+  // The large image is one of three states. Computed as a statement so the
+  // render below stays flat: the loaded image, a static placeholder when only
+  // the detail request failed, and a skeleton while it is still pending.
+  let image: ReactNode
+  if (detail.data) {
+    image = (
+      <img
+        src={dataSourceImageUrl(detail.data.image_url)}
+        alt={detail.data.name}
+        className="h-64 w-full rounded-lg border object-contain p-2 md:h-80"
+      />
+    )
+  } else if (detail.error) {
+    // A failed detail request has no image to wait for: a static placeholder
+    // instead of a skeleton that pulses forever next to the error message.
+    image = (
+      <div
+        data-testid="data-source-image-error"
+        className="flex h-64 w-full items-center justify-center rounded-lg border bg-muted md:h-80"
+      >
+        <ImageOff aria-hidden="true" className="h-8 w-8 text-muted-foreground" />
+      </div>
+    )
+  } else {
+    image = <Skeleton className="h-64 w-full rounded-lg md:h-80" />
+  }
+
   return (
     <StationPage
       backTo="/data-sources"
@@ -213,25 +240,7 @@ export function DataSourceDetail() {
       <div className="flex flex-col gap-6">
         {/* Row 1: the large image and the map, each on its own request. */}
         <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {detail.data ? (
-            <img
-              src={dataSourceImageUrl(detail.data.image_url)}
-              alt={detail.data.name}
-              className="h-64 w-full rounded-lg border object-contain p-2 md:h-80"
-            />
-          ) : detail.error ? (
-            // A failed detail request has no image to wait for: a static
-            // placeholder instead of a skeleton that pulses forever next to the
-            // error message.
-            <div
-              data-testid="data-source-image-error"
-              className="flex h-64 w-full items-center justify-center rounded-lg border bg-muted md:h-80"
-            >
-              <ImageOff aria-hidden="true" className="h-8 w-8 text-muted-foreground" />
-            </div>
-          ) : (
-            <Skeleton className="h-64 w-full rounded-lg md:h-80" />
-          )}
+          {image}
           <MapSection stations={stations.data} error={stations.error} />
         </section>
 

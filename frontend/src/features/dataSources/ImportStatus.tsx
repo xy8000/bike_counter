@@ -59,6 +59,14 @@ export function ImportStatus({ import: run }: Readonly<{ import: DataSourceImpor
 /// claim) not checked any more.
 type FeatureState = 'available' | 'missing' | 'not-checked'
 
+/// The coverage answer is tri-state (`true`/`false`/never checked), so it maps
+/// to the badge state with an explicit branch per state instead of a nested
+/// ternary — a stale `null` must read differently from a checked negative.
+function coverageState(hasFullCurrentYear: boolean | null): FeatureState {
+  if (hasFullCurrentYear === null) return 'not-checked'
+  return hasFullCurrentYear ? 'available' : 'missing'
+}
+
 /// The three feature badges, showing both what the source offers and what it
 /// lacks (so a missing capability is visible instead of just absent).
 ///
@@ -72,12 +80,7 @@ export function FeatureBadges({ detail }: Readonly<{ detail: DataSourceDetail }>
     { label: 'Real-time data', state: detail.has_real_time ? 'available' : 'missing' },
     {
       label: 'Full current year coverage',
-      state:
-        detail.has_full_current_year === null
-          ? 'not-checked'
-          : detail.has_full_current_year
-            ? 'available'
-            : 'missing',
+      state: coverageState(detail.has_full_current_year),
     },
   ]
   return (
