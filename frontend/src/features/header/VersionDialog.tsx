@@ -40,14 +40,14 @@ export function VersionDialog({
           <DialogTitle>Versions</DialogTitle>
           <DialogDescription>Currently installed application versions.</DialogDescription>
         </DialogHeader>
-        <dl className="flex flex-col gap-3 text-sm">
-          <div className="flex items-baseline justify-between gap-4">
-            <dt className="text-xs font-medium text-muted-foreground">Frontend</dt>
-            <dd className="font-medium">v{FRONTEND_VERSION}</dd>
+        <dl className="flex min-w-0 flex-col gap-3 text-sm">
+          <div className="flex min-w-0 items-baseline justify-between gap-4">
+            <dt className="min-w-0 truncate text-xs font-medium text-muted-foreground">Frontend</dt>
+            <dd className="shrink-0 font-medium">v{FRONTEND_VERSION}</dd>
           </div>
-          <div className="flex items-baseline justify-between gap-4">
-            <dt className="text-xs font-medium text-muted-foreground">Backend</dt>
-            <dd className="font-medium">{backendLabel}</dd>
+          <div className="flex min-w-0 items-baseline justify-between gap-4">
+            <dt className="min-w-0 truncate text-xs font-medium text-muted-foreground">Backend</dt>
+            <dd className="shrink-0 font-medium">{backendLabel}</dd>
           </div>
         </dl>
       </DialogContent>
