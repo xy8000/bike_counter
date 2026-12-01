@@ -1,6 +1,32 @@
-import { formatBytes, formatNumber, formatPercent, formatTimestamp } from '../../lib/format'
-import type { DatabaseStorage, DatabaseStorageTable } from './types'
+import { formatBytes, formatNumber, formatPercent } from '../../lib/format'
+import type { DatabaseStorage } from './types'
 import { useDatabaseStorage } from './useDatabaseStorage'
+
+/// What a table is *for*, in the reader's terms. This dialog is shown to someone
+/// asking "how much space does this take", not to someone browsing `pg_class`:
+/// `measurement_hourly` is "Hourly summaries", `measurement_channel_bounds` is
+/// "Data coverage". Unknown tables fall back to the humanised identifier, so a
+/// new one still reads as words instead of `some_new_table`.
+const TABLE_LABELS: Record<string, string> = {
+  measurements: 'Raw measurements',
+  measurement_daily: 'Daily summaries',
+  measurement_hourly: 'Hourly summaries',
+  measurement_channel_bounds: 'Data coverage',
+  measurement_rollup_state: 'Rollup state',
+  data_source_imports: 'Import history',
+  data_source_analytics: 'Data-source overview',
+  jobs: 'Background jobs',
+  opendata_files: 'Open-data files',
+  counting_stations: 'Counting stations',
+  channels: 'Channels',
+}
+
+function tableLabel(name: string): string {
+  const known = TABLE_LABELS[name]
+  if (known) return known
+  const words = name.split('_').join(' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
 
 /// Bar width of one row, as a percentage of the table total. Clamped to a
 /// visible minimum so a tiny table still shows a sliver instead of nothing —
@@ -11,71 +37,24 @@ function barWidth(bytes: number, total: number): number {
   return Math.min(100, Math.max(2, (bytes / total) * 100))
 }
 
-/// The context line of one table: the heap/index split, the row estimate, and
-/// only the numbers worth a second look. `0 dead` on every row is noise, and a
-/// vacuum date only matters once there is something to vacuum, so both appear
-/// conditionally. Without this line a size looks wrong right after a large
-/// delete (Postgres keeps the space until vacuum rewrites the relation).
-function TableContext({ table }: Readonly<{ table: DatabaseStorageTable }>) {
-  const parts: Array<{ key: string; text: string; warning?: boolean }> = [
-    { key: 'heap', text: `heap ${formatBytes(table.heap_bytes)}` },
-    { key: 'index', text: `index ${formatBytes(table.index_bytes)}` },
-    { key: 'rows', text: `${formatNumber(table.row_estimate)} rows` },
-  ]
-  if (table.dead_tuples > 0) {
-    parts.push({ key: 'dead', text: `${formatNumber(table.dead_tuples)} dead`, warning: true })
-    parts.push({
-      key: 'vacuum',
-      text: table.last_autovacuum
-        ? `autovacuum ${formatTimestamp(table.last_autovacuum)}`
-        : 'never autovacuumed',
-    })
-  }
-
-  return (
-    <p className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
-      {parts.map((part, position) => (
-        <span
-          key={part.key}
-          className={[
-            position < parts.length - 1
-              ? "after:ml-2 after:content-['·'] after:text-muted-foreground/50"
-              : '',
-            part.warning ? 'font-medium text-amber-700 dark:text-amber-400' : '',
-          ]
-            .filter(Boolean)
-            .join(' ')}
-        >
-          {part.text}
-        </span>
-      ))}
-    </p>
-  )
-}
-
-/// One size row: name, size and share on one line, a proportional bar, and the
-/// context line. The name truncates instead of pushing the numbers out, which is
-/// what keeps the columns readable at 360 px.
+/// One size row. Size and share have fixed widths, so both columns line up from
+/// row to row; the label truncates instead of pushing them out of place, which
+/// is what keeps the three columns stable at 320 px. The raw table name stays in
+/// the `title` for anyone who needs it.
 function StorageRow({
   name,
   totalBytes,
-  table,
   tableTotal,
-}: Readonly<{
-  name: string
-  totalBytes: number
-  table?: DatabaseStorageTable
-  tableTotal: number
-}>) {
+}: Readonly<{ name: string; totalBytes: number; tableTotal: number }>) {
   return (
     <li className="flex flex-col gap-1.5" data-testid="storage-table">
-      <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-x-3 text-sm">
-        <span className="truncate font-medium" title={name}>
-          {name}
+      <div className="flex items-baseline gap-3 text-sm">
+        <span className="min-w-0 flex-1 truncate" title={name}>
+          {tableLabel(name)}
         </span>
-        <span className="tabular-nums">{formatBytes(totalBytes)}</span>
+        <span className="w-16 shrink-0 text-right tabular-nums">{formatBytes(totalBytes)}</span>
         <span
-          className="w-14 text-right text-xs text-muted-foreground tabular-nums"
+          className="w-14 shrink-0 text-right text-xs text-muted-foreground tabular-nums"
           data-testid="storage-share"
         >
           {formatPercent(totalBytes, tableTotal)}
@@ -87,15 +66,13 @@ function StorageRow({
           style={{ width: `${barWidth(totalBytes, tableTotal)}%` }}
         />
       </div>
-      {table && <TableContext table={table} />}
     </li>
   )
 }
 
 /// The loaded footprint: the database total once (in the section header), then
-/// the tables with their share and context, the collapsed remainder, and the
-/// note that answers both "why is it bigger than heap + index" and "why is it
-/// still 16 GB".
+/// the tables with their share, the collapsed remainder, and one plain sentence
+/// about what the number does and does not include.
 function StorageFacts({ storage }: Readonly<{ storage: DatabaseStorage }>) {
   const otherTables = storage.table_count - storage.tables.length
 
@@ -114,7 +91,6 @@ function StorageFacts({ storage }: Readonly<{ storage: DatabaseStorage }>) {
             key={table.name}
             name={table.name}
             totalBytes={table.total_bytes}
-            table={table}
             tableTotal={storage.table_size_bytes}
           />
         ))}
@@ -127,9 +103,8 @@ function StorageFacts({ storage }: Readonly<{ storage: DatabaseStorage }>) {
         )}
       </ul>
       <p className="text-xs text-muted-foreground">
-        Sizes include indexes, TOAST, FSM and VM. Postgres does not shrink a relation file after
-        deletes — the space stays until vacuum rewrites it. WAL, other databases and the tile/object
-        storage are not included.
+        Space freed by deleted data is reclaimed later. WAL, other databases and the map tiles are
+        not counted.
       </p>
     </>
   )

@@ -47,7 +47,7 @@ afterEach(() => {
 })
 
 describe('DatabaseStorageSection', () => {
-  it('shows the database total once, then each table with its share and context', async () => {
+  it('names each table by what it holds, with its size and share', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(STORAGE)))
 
     render(<DatabaseStorageSection />)
@@ -61,29 +61,42 @@ describe('DatabaseStorageSection', () => {
 
     const rows = screen.getAllByRole('listitem')
     expect(rows).toHaveLength(4)
-    expect(within(rows[0]).getByText('measurements')).toBeInTheDocument()
+    // A reader sees what the rows *are*, not the relation names.
+    expect(within(rows[0]).getByText('Raw measurements')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('Daily summaries')).toBeInTheDocument()
+    expect(within(rows[2]).getByText('Hourly summaries')).toBeInTheDocument()
     expect(within(rows[0]).getByText('3.2 GB')).toBeInTheDocument()
     expect(within(rows[0]).getByText('97.1 %')).toBeInTheDocument()
-    // Heap/index split plus the row estimate. The TOAST/FSM/VM note moved to the
-    // footnote because it was identical on every row.
-    expect(within(rows[0]).getByText('heap 2 GB')).toBeInTheDocument()
-    expect(within(rows[0]).getByText('index 1.2 GB')).toBeInTheDocument()
-    expect(within(rows[0]).getByText('42.000.000 rows')).toBeInTheDocument()
+    // The raw identifier stays reachable as a tooltip, not as the label.
+    expect(within(rows[0]).getByTitle('measurements')).toBeInTheDocument()
 
-    // Only a table with dead tuples reports them and its vacuum state; "0 dead"
-    // on every row was noise.
-    expect(within(rows[0]).queryByText(/dead/)).not.toBeInTheDocument()
-    expect(within(rows[1]).getByText('12 dead')).toBeInTheDocument()
-    expect(within(rows[1]).getByText('never autovacuumed')).toBeInTheDocument()
-    expect(screen.queryByText(/0 dead/)).not.toBeInTheDocument()
+    // The technical context line is gone: no heap/index split, no row estimate,
+    // no dead tuples, no vacuum date.
+    expect(screen.queryByText(/heap/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/dead/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/autovacuum/i)).not.toBeInTheDocument()
 
     expect(within(rows[3]).getByText('Other tables (1)')).toBeInTheDocument()
+    expect(screen.getByText(/Space freed by deleted data is reclaimed later/)).toBeInTheDocument()
+  })
 
-    // One footnote answers "why bigger than heap + index" and "why still 3.4 GB".
-    expect(screen.getByText(/Sizes include indexes, TOAST, FSM and VM/)).toBeInTheDocument()
-    expect(
-      screen.getByText(/Postgres does not shrink a relation file after deletes/),
-    ).toBeInTheDocument()
+  it('falls back to a humanised name for a table it does not know', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        ok({
+          ...STORAGE,
+          tables: [{ ...STORAGE.tables[0], name: 'some_new_table' }],
+          table_count: 1,
+          other_tables_bytes: 0,
+        }),
+      ),
+    )
+
+    render(<DatabaseStorageSection />)
+
+    const row = (await screen.findAllByRole('listitem'))[0]
+    expect(within(row).getByText('Some new table')).toBeInTheDocument()
   })
 
   it('draws no bar for a table with a 0 % share', async () => {
