@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useParams } from 'react-router-dom'
-import { AlertTriangle, Database } from 'lucide-react'
+import { AlertTriangle, Database, ImageOff } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
 import { StationPage } from '../../components/StationPage'
 import { formatNumber, formatTimestamp } from '../../lib/format'
@@ -93,9 +93,14 @@ function useSection<T>(load: (id: string) => Promise<T>, dataSourceId?: string) 
 }
 
 /// The live run of a source: the initial read decides whether an import is
-/// active when the page opens, and while it is, the cheap status endpoint is
-/// polled every 5 s (not the aggregate payload).
-function useRunStatus(dataSourceId?: string): DataSourceStatus | null {
+/// active when the page opens, and the cheap status endpoint is polled every
+/// 5 s while the run is active — or while `keepPolling` says the page is still
+/// catching up with a finished run, so the convergence below gets another tick
+/// instead of stopping on the old numbers.
+function useRunStatus(
+  dataSourceId: string | undefined,
+  keepPolling: boolean,
+): DataSourceStatus | null {
   const [status, setStatus] = useState<DataSourceStatus | null>(null)
 
   useEffect(() => {
@@ -115,8 +120,9 @@ function useRunStatus(dataSourceId?: string): DataSourceStatus | null {
   }, [dataSourceId])
 
   const running = status?.last_import?.status === 'RUNNING'
+  const polling = running || keepPolling
   useEffect(() => {
-    if (!dataSourceId || !running) return
+    if (!dataSourceId || !polling) return
     let cancelled = false
     const interval = window.setInterval(() => {
       fetchDataSourceStatus(dataSourceId)
@@ -131,10 +137,16 @@ function useRunStatus(dataSourceId?: string): DataSourceStatus | null {
       cancelled = true
       window.clearInterval(interval)
     }
-  }, [dataSourceId, running])
+  }, [dataSourceId, polling])
 
   return status
 }
+
+/// How many status polls a finished run may trigger before the page stops
+/// re-reading the aggregates. The backend finalizes a run *before* it preloads
+/// the snapshot, so the first refresh can legitimately still see the previous
+/// numbers; the bound keeps a permanently failing detail request from looping.
+const MAX_REFRESH_ATTEMPTS = 3
 
 /// The data-source detail page (`/data-sources/:id`): a large image (logo or the
 /// SVG fallback), a map of every provided station, feature badges (including the
@@ -147,21 +159,45 @@ export function DataSourceDetail() {
   const { dataSourceId } = useParams()
   const detail = useSection(fetchDataSourceDetail, dataSourceId)
   const stations = useSection(fetchDataSourceStations, dataSourceId)
-  const status = useRunStatus(dataSourceId)
+
+  // The finished run the aggregates still have to catch up with. State, not a
+  // ref: it keeps the status poll alive between the run's completion and the
+  // refreshed payload (polling stops once no run is RUNNING).
+  const [pendingRun, setPendingRun] = useState<string | null>(null)
+  const status = useRunStatus(dataSourceId, pendingRun !== null)
+
+  const latestRun = status?.last_import
+  const payloadRunStartedAt = detail.data?.last_import?.started_at
+  const hasPayload = detail.data !== null
+  // Attempts per run, so a payload that never converges is retried a bounded
+  // number of times instead of on every status poll forever.
+  const refreshAttempts = useRef<{ run: string; count: number } | null>(null)
 
   // When a polled run finishes, its numbers landed after the snapshot was
   // computed: refetch the aggregates (and the station list, an import may have
-  // added stations) once per run.
-  const handledRun = useRef<string | null>(null)
+  // added stations). The run only counts as handled once the payload actually
+  // carries it — the job finalizes the run *before* it preloads the snapshot,
+  // so the first response can still be the previous numbers.
   useEffect(() => {
-    const run = status?.last_import
-    if (!detail.data || !run || run.status === 'RUNNING') return
-    if (detail.data.last_import?.started_at === run.started_at) return
-    if (handledRun.current === run.started_at) return
-    handledRun.current = run.started_at
+    if (!latestRun || latestRun.status === 'RUNNING' || !hasPayload) {
+      setPendingRun(null)
+      return
+    }
+    if (payloadRunStartedAt === latestRun.started_at) {
+      setPendingRun(null)
+      return
+    }
+    const attempted =
+      refreshAttempts.current?.run === latestRun.started_at ? refreshAttempts.current.count : 0
+    if (attempted >= MAX_REFRESH_ATTEMPTS) {
+      setPendingRun(null)
+      return
+    }
+    refreshAttempts.current = { run: latestRun.started_at, count: attempted + 1 }
+    setPendingRun(latestRun.started_at)
     detail.reload()
     stations.reload()
-  }, [status, detail, stations])
+  }, [latestRun, payloadRunStartedAt, hasPayload, detail.reload, stations.reload])
 
   const reloadSections = useCallback(() => {
     detail.reload()
@@ -183,6 +219,16 @@ export function DataSourceDetail() {
               alt={detail.data.name}
               className="h-64 w-full rounded-lg border object-contain p-2 md:h-80"
             />
+          ) : detail.error ? (
+            // A failed detail request has no image to wait for: a static
+            // placeholder instead of a skeleton that pulses forever next to the
+            // error message.
+            <div
+              data-testid="data-source-image-error"
+              className="flex h-64 w-full items-center justify-center rounded-lg border bg-muted md:h-80"
+            >
+              <ImageOff aria-hidden="true" className="h-8 w-8 text-muted-foreground" />
+            </div>
           ) : (
             <Skeleton className="h-64 w-full rounded-lg md:h-80" />
           )}

@@ -595,7 +595,12 @@ impl DataSourceAnalyticsServicePort for MockDataSourceAnalyticsService {
             last_data_at: None,
             has_historical: false,
             has_real_time: false,
-            has_full_current_year: false,
+            has_full_current_year: Some(false),
+            coverage_checked_until: Some(
+                DateTime::parse_from_rfc3339("2026-10-01T00:00:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc),
+            ),
             last_import: None,
             last_import_warnings: 0,
             last_import_errors: 0,

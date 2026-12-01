@@ -64,9 +64,15 @@ pub struct DataSourceDetail {
     pub has_historical: bool,
     /// "Real-time data": last data within 24 hours of `now`.
     pub has_real_time: bool,
-    /// "Full current year coverage": every calendar month of the current year
-    /// up to (and including) the current month has at least one measurement.
-    pub has_full_current_year: bool,
+    /// "Full current year coverage" as far as the stored answer can vouch:
+    /// `Some(true)`/`Some(false)` is a genuinely checked answer that still
+    /// covers `now` (see `coverage_checked_until`); `None` means the answer was
+    /// only checked up to an earlier month, so the UI says "not checked since
+    /// …" instead of rendering a false "No".
+    pub has_full_current_year: Option<bool>,
+    /// The end of the local calendar month the stored coverage answer covers.
+    /// `None` when no checked-until instant was recorded.
+    pub coverage_checked_until: Option<DateTime<Utc>>,
     /// The newest per-source import run, if any. When the payload is served from
     /// the snapshot, this is the run the numbers were computed from.
     pub last_import: Option<DataImportRun>,

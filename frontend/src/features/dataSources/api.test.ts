@@ -46,6 +46,7 @@ const DETAIL: DataSourceDetail = {
   has_historical: true,
   has_real_time: true,
   has_full_current_year: false,
+  coverage_checked_until: '2027-01-01T00:00:00Z',
   last_import: null,
   aggregates_computed_at: '2026-01-01T10:05:00Z',
 }

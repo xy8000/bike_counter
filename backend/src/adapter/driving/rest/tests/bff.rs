@@ -629,6 +629,25 @@ async fn openapi_contains_bff_paths_schemas_and_tag() {
         );
     }
 
+    // `has_full_current_year` is tri-state: an expired answer is `null`, so the
+    // schema must document the null instead of advertising a boolean that
+    // generated clients would read as a verified negative.
+    let coverage = &schemas["BffDataSourceDetailDto"]["properties"]["has_full_current_year"];
+    assert!(
+        coverage["nullable"].as_bool().unwrap_or(false)
+            || coverage["type"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(|value| value.as_str() == Some("null")))
+            || coverage["anyOf"].as_array().is_some_and(|types| types
+                .iter()
+                .any(|value| value["type"].as_str() == Some("null"))),
+        "has_full_current_year must be nullable (tri-state), got {coverage}"
+    );
+    assert!(
+        schema_documents(&schemas["BffDataSourceDetailDto"], "coverage_checked_until"),
+        "BffDataSourceDetailDto should document when the coverage answer expires"
+    );
+
     // The resolution affordance is part of the contract: the graphs payload
     // documents what it actually bucketed by, and the detail shell its native
     // width, so generated clients see both fields.
@@ -1742,6 +1761,10 @@ async fn data_source_detail_returns_badge_flags_and_the_computation_time() {
     assert_eq!(body["has_historical"], false);
     assert_eq!(body["has_real_time"], false);
     assert_eq!(body["has_full_current_year"], false);
+    assert_eq!(
+        body["coverage_checked_until"], "2026-10-01T00:00:00Z",
+        "the payload dates the coverage answer so the UI can say when it was last checked"
+    );
     assert_eq!(body["image_url"], "");
     assert_eq!(
         body["aggregates_computed_at"], "2026-09-03T08:00:00Z",

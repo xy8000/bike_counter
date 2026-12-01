@@ -1,5 +1,5 @@
 import { ok } from '@/test-utils/http'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TrendSettingsProvider } from '../settings/TrendSettingsContext'
@@ -58,6 +58,7 @@ function detail(overrides: Partial<DataSourceDetailType> = {}): DataSourceDetail
     has_historical: true,
     has_real_time: true,
     has_full_current_year: false,
+    coverage_checked_until: '2027-01-01T00:00:00Z',
     last_import: importRun(),
     aggregates_computed_at: '2026-01-02T11:02:06Z',
     ...overrides,
@@ -236,6 +237,9 @@ describe('DataSourceDetail', () => {
 
     expect(await screen.findByText('Could not load the data source.')).toBeInTheDocument()
     expect(screen.getByText(/The data overview could not be loaded/)).toBeInTheDocument()
+    // The logo cell shows a static placeholder, not a skeleton that pulses
+    // forever next to the error.
+    expect(screen.getByTestId('data-source-image-error')).toBeInTheDocument()
     // The independent sections still render.
     expect(await screen.findByLabelText('Münster stations map')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Import jobs' })).toBeInTheDocument()
@@ -352,5 +356,88 @@ describe('DataSourceDetail', () => {
     expect(detailCalls).toBe(2)
     expect(requests.filter((url) => url.endsWith('/stations'))).toHaveLength(2)
     expect(requests.filter((url) => url.endsWith('/api/bff/data-sources/ms'))).toHaveLength(2)
+  })
+
+  it('keeps polling until the refreshed payload carries the finished run', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const running = importRun({
+      status: 'RUNNING',
+      started_at: '2026-01-03T10:00:00Z',
+      finished_at: null,
+      duration_seconds: null,
+    })
+    const finished = importRun({
+      ...running,
+      status: 'FINISHED',
+      finished_at: '2026-01-03T10:00:30Z',
+      duration_seconds: 30,
+    })
+    let statusCalls = 0
+    let detailCalls = 0
+    makeServer({
+      // The first read sees the run in flight; every poll afterwards the
+      // finished run.
+      status: () => ok({ id: 'ms', last_import: statusCalls++ === 0 ? running : finished }),
+      // The job finalizes the run *before* it preloads the snapshot, so the
+      // first two reads after the status flips still answer with the previous
+      // run's numbers.
+      detail: () => {
+        detailCalls += 1
+        return ok(
+          detailCalls < 3
+            ? detail()
+            : detail({ station_count: 11, channel_count: 12, last_import: finished }),
+        )
+      },
+    })
+    renderDetail()
+
+    expect(await screen.findByText(/Running/)).toBeInTheDocument()
+
+    await act(async () => {
+      vi.advanceTimersByTime(IMPORT_POLL_INTERVAL_MS)
+    })
+    expect(await screen.findByText('Finished')).toBeInTheDocument()
+    // The first refresh still saw the old snapshot: the run is not marked
+    // handled and the page keeps polling instead of stopping on stale numbers.
+    await waitFor(() => expect(detailCalls).toBe(2))
+
+    await act(async () => {
+      vi.advanceTimersByTime(IMPORT_POLL_INTERVAL_MS)
+    })
+
+    // The third read carries the finalized numbers, and the cards show them.
+    expect(await screen.findByText('11')).toBeInTheDocument()
+    expect(screen.getByText('12')).toBeInTheDocument()
+    expect(detailCalls).toBe(3)
+  })
+
+  it('stops refreshing after a few attempts when the payload never converges', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const running = importRun({ status: 'RUNNING', started_at: '2026-01-03T10:00:00Z' })
+    const finished = importRun({ ...running, status: 'FINISHED' })
+    let statusCalls = 0
+    let detailCalls = 0
+    makeServer({
+      status: () => ok({ id: 'ms', last_import: statusCalls++ === 0 ? running : finished }),
+      // The detail request keeps answering with the previous run.
+      detail: () => {
+        detailCalls += 1
+        return ok(detail())
+      },
+    })
+    renderDetail()
+
+    expect(await screen.findByText(/Running/)).toBeInTheDocument()
+    for (let tick = 0; tick < 6; tick += 1) {
+      await act(async () => {
+        vi.advanceTimersByTime(IMPORT_POLL_INTERVAL_MS)
+      })
+    }
+
+    // The bounded counter (3 attempts) stops the loop: the initial read plus at
+    // most three refreshes, instead of one request per poll forever.
+    expect(detailCalls).toBeLessThanOrEqual(4)
+    expect(screen.getByText('Stations')).toBeInTheDocument()
   })
 })

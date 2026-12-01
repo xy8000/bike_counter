@@ -18,6 +18,7 @@ function fullDetail(overrides: Partial<DataSourceDetail>): DataSourceDetail {
     has_historical: true,
     has_real_time: true,
     has_full_current_year: true,
+    coverage_checked_until: '2026-12-01T00:00:00Z',
     last_import: null,
     aggregates_computed_at: '2026-01-01T00:00:00Z',
     ...overrides,
@@ -153,5 +154,20 @@ describe('FeatureBadges', () => {
     expect(screen.getByText('No historical data')).toBeInTheDocument()
     expect(screen.getByText('No real-time data')).toBeInTheDocument()
     expect(screen.getByText('No full current year coverage')).toBeInTheDocument()
+  })
+
+  it('says the coverage was not checked instead of claiming a negative once it expired', () => {
+    render(
+      <FeatureBadges
+        detail={fullDetail({
+          has_full_current_year: null,
+          coverage_checked_until: '2026-12-01T00:00:00Z',
+        })}
+      />,
+    )
+    // An expired answer is not a verified "No": the badge dates the answer.
+    expect(screen.getByText(/Not checked since/)).toBeInTheDocument()
+    expect(screen.queryByText('No full current year coverage')).not.toBeInTheDocument()
+    expect(screen.getByText(/2026/)).toBeInTheDocument()
   })
 })

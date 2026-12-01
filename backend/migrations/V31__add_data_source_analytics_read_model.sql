@@ -35,7 +35,11 @@ CREATE TABLE data_source_analytics (
     -- counters, copied so the detail read is one row and not a second query.
     -- All NULL for a source that has never imported.
     last_import_id UUID,
-    last_import_status TEXT,
+    -- The run status as persisted: only the three states the domain knows.
+    -- Without the CHECK an unexpected value would parse to a 400 on the detail
+    -- page instead of failing at the write that produced it.
+    last_import_status TEXT
+        CHECK (last_import_status IN ('RUNNING', 'FINISHED', 'FAILED')),
     last_import_started_at TIMESTAMPTZ,
     last_import_finished_at TIMESTAMPTZ,
     last_import_failure_message TEXT,

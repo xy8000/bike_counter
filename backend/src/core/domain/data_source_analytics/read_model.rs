@@ -76,11 +76,15 @@ impl DataSourceAnalyticsSnapshot {
 
     /// "Full current year coverage" for `now`: the stored answer only covers
     /// the months up to `coverage_checked_until`.
-    fn has_full_current_year_at(&self, now: DateTime<Utc>) -> bool {
-        self.has_full_current_year
-            && self
-                .coverage_checked_until
-                .is_some_and(|checked_until| now < checked_until)
+    ///
+    /// `Some(true)`/`Some(false)` is a genuinely checked answer that still
+    /// covers `now`; `None` means the answer has expired (or no checked-until
+    /// instant was stored), so the badge must say "not checked since …" rather
+    /// than claim a negative it never verified.
+    fn has_full_current_year_at(&self, now: DateTime<Utc>) -> Option<bool> {
+        self.coverage_checked_until
+            .filter(|checked_until| now < *checked_until)
+            .map(|_| self.has_full_current_year)
     }
 
     /// Builds the detail payload from the stored numbers.
@@ -100,6 +104,7 @@ impl DataSourceAnalyticsSnapshot {
             has_historical: first_data_at.is_some_and(|first| now - first > Duration::days(365)),
             has_real_time: last_data_at.is_some_and(|last| now - last < Duration::hours(24)),
             has_full_current_year: self.has_full_current_year_at(now),
+            coverage_checked_until: self.coverage_checked_until,
             last_import: self.last_import,
             last_import_warnings: self.last_import_warnings,
             last_import_errors: self.last_import_errors,
@@ -153,7 +158,15 @@ mod tests {
         let detail = snapshot(now).into_detail(data_source(), now);
         assert!(detail.has_historical, "first data is older than a year");
         assert!(detail.has_real_time, "last data is an hour old");
-        assert!(detail.has_full_current_year);
+        assert_eq!(
+            detail.has_full_current_year,
+            Some(true),
+            "the checked answer still covers the current month"
+        );
+        assert_eq!(
+            detail.coverage_checked_until,
+            snapshot(now).coverage_checked_until
+        );
         assert_eq!(detail.aggregates_computed_at, now);
         assert_eq!(detail.station_count, 2);
     }
@@ -162,10 +175,33 @@ mod tests {
     fn a_computation_in_an_earlier_month_stops_claiming_year_coverage() {
         let computed = Utc::now() - Duration::days(40);
         let detail = snapshot(computed).into_detail(data_source(), Utc::now());
-        assert!(
-            !detail.has_full_current_year,
-            "coverage was only checked up to the month of `computed`"
+        assert_eq!(
+            detail.has_full_current_year, None,
+            "coverage was only checked up to the month of `computed`, so the \
+             answer is not a verified negative"
         );
+    }
+
+    #[test]
+    fn a_checked_negative_stays_a_negative() {
+        let now = Utc::now();
+        let mut row = snapshot(now);
+        row.has_full_current_year = false;
+        let detail = row.into_detail(data_source(), now);
+        assert_eq!(
+            detail.has_full_current_year,
+            Some(false),
+            "a checked negative within its month is reported as such"
+        );
+    }
+
+    #[test]
+    fn a_row_without_a_checked_until_instant_is_not_checked() {
+        let now = Utc::now();
+        let mut row = snapshot(now);
+        row.coverage_checked_until = None;
+        let detail = row.into_detail(data_source(), now);
+        assert_eq!(detail.has_full_current_year, None);
     }
 
     #[test]

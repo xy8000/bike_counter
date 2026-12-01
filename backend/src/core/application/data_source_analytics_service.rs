@@ -1108,7 +1108,7 @@ mod tests {
         assert_eq!(detail.last_data_at, Some(now - Duration::hours(1)));
         assert!(detail.has_historical);
         assert!(detail.has_real_time);
-        assert!(detail.has_full_current_year);
+        assert_eq!(detail.has_full_current_year, Some(true));
         assert!(detail.last_import.is_none());
     }
 
@@ -1323,7 +1323,11 @@ mod tests {
         );
 
         let detail = service.detail(ds.id).unwrap();
-        assert!(!detail.has_full_current_year);
+        assert_eq!(
+            detail.has_full_current_year,
+            Some(false),
+            "a checked month gap is a genuine negative, not an unchecked one"
+        );
     }
 
     #[test]
@@ -1473,7 +1477,7 @@ mod tests {
         assert_eq!(on_demand.channel_count, 2);
         assert_eq!(on_demand.last_import_warnings, 3);
         assert_eq!(on_demand.last_import_errors, 2);
-        assert!(on_demand.has_full_current_year);
+        assert_eq!(on_demand.has_full_current_year, Some(true));
     }
 
     #[test]

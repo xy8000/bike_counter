@@ -5,6 +5,12 @@
 //! computed from, `computed_at` and the `stale` flag. The import job upserts it
 //! after a successful run, a failed run only flips `stale`, and the detail read
 //! is a primary-key lookup.
+//!
+//! Two writers can race: the job preloads the finalized run while the on-demand
+//! fallback may still be computing a snapshot from the same run's earlier
+//! state. The upsert is therefore ordered by `computed_at` (the newer
+//! computation wins regardless of which write arrives last), and an
+//! invalidation survives any write computed before it (`invalidated_at`).
 
 use std::str::FromStr;
 
@@ -166,7 +172,10 @@ impl DataSourceAnalyticsSnapshotStore for PostgresDataSourceAnalyticsRepository 
                   last_import_warning_count = EXCLUDED.last_import_warning_count, \
                   last_import_error_count = EXCLUDED.last_import_error_count, \
                   computed_at = EXCLUDED.computed_at, \
-                  stale = EXCLUDED.stale",
+                  stale = EXCLUDED.stale \
+                      AND (data_source_analytics.invalidated_at IS NULL \
+                           OR EXCLUDED.computed_at > data_source_analytics.invalidated_at) \
+                 WHERE data_source_analytics.computed_at <= EXCLUDED.computed_at",
                 &[
                     &snapshot.data_source_id.0,
                     &(snapshot.station_count as i64),
@@ -199,7 +208,9 @@ impl DataSourceAnalyticsSnapshotStore for PostgresDataSourceAnalyticsRepository 
             .map_err(|error| DomainError::Database(super::db_error(&error)))?;
         client
             .execute(
-                "UPDATE data_source_analytics SET stale = TRUE WHERE data_source_id = $1",
+                "UPDATE data_source_analytics \
+                 SET stale = TRUE, invalidated_at = now() \
+                 WHERE data_source_id = $1",
                 &[&id.0],
             )
             .map_err(|error| DomainError::Database(super::db_error(&error)))?;
@@ -362,6 +373,95 @@ mod tests {
         assert!(read.stale, "the row is not served as current");
         assert_eq!(read.station_count, 3, "the last good numbers survive");
         assert_eq!(read.computed_at, computed_at);
+    }
+
+    #[test]
+    fn a_late_fallback_does_not_overwrite_a_newer_preload() {
+        let db = TestDb::new();
+        let id = db.create_data_source("Münster");
+        let preload_at = DateTime::parse_from_rfc3339("2026-09-03T08:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        // The job preloads the finalized run: every station, the final numbers.
+        db.repository.upsert(&snapshot(id, preload_at)).unwrap();
+
+        // The on-demand fallback started earlier, while the run was RUNNING.
+        // Its computation finishes afterwards and is written last: it must not
+        // win over the newer preload (fewer stations, a RUNNING run).
+        let mut fallback = snapshot(id, preload_at - Duration::minutes(10));
+        fallback.station_count = 1;
+        let run = fallback
+            .last_import
+            .as_mut()
+            .expect("the fallback names a run");
+        run.status = ImportRunStatus::Running;
+        run.finished_at = None;
+        db.repository.upsert(&fallback).unwrap();
+
+        let read = db.repository.find(id).unwrap().expect("the row exists");
+        assert_eq!(
+            read.station_count, 3,
+            "the newer computation wins regardless of the write order"
+        );
+        assert_eq!(read.computed_at, preload_at);
+        assert_eq!(
+            read.last_import.expect("the run is stored").status,
+            ImportRunStatus::Finished,
+            "the finalized run's numbers survive the stale fallback"
+        );
+    }
+
+    #[test]
+    fn a_preload_after_an_invalidation_clears_stale() {
+        let db = TestDb::new();
+        let id = db.create_data_source("Münster");
+        let invalidated_before = Utc::now() - Duration::hours(2);
+        db.repository
+            .upsert(&snapshot(id, invalidated_before))
+            .unwrap();
+        db.repository.mark_stale(id).unwrap();
+        assert!(
+            db.repository.find(id).unwrap().unwrap().stale,
+            "the failed import marks the row stale"
+        );
+
+        // A computation that finished *after* the invalidation is current again
+        // and clears the marker.
+        db.repository.upsert(&snapshot(id, Utc::now())).unwrap();
+        let fresh = db.repository.find(id).unwrap().expect("the row exists");
+        assert!(
+            !fresh.stale,
+            "a computation newer than the invalidation clears stale"
+        );
+        assert_eq!(fresh.station_count, 3);
+    }
+
+    #[test]
+    fn an_older_fallback_does_not_clear_a_newer_invalidation() {
+        let db = TestDb::new();
+        let id = db.create_data_source("Münster");
+        let existing_at = Utc::now() - Duration::hours(2);
+        db.repository.upsert(&snapshot(id, existing_at)).unwrap();
+        db.repository.mark_stale(id).unwrap();
+
+        // The late fallback computed before the invalidation but *after* the
+        // stored row, so it passes the freshness guard and updates the numbers
+        // — yet the invalidation is newer than its computation, so the row must
+        // stay stale and keep being recomputed.
+        let mut fallback = snapshot(id, Utc::now() - Duration::minutes(30));
+        fallback.station_count = 1;
+        db.repository.upsert(&fallback).unwrap();
+
+        let read = db.repository.find(id).unwrap().expect("the row exists");
+        assert_eq!(
+            read.station_count, 1,
+            "the newer computation updated the row"
+        );
+        assert!(
+            read.stale,
+            "an older fallback must not clear a newer invalidation"
+        );
     }
 
     #[test]

@@ -1082,8 +1082,16 @@ pub struct BffDataSourceDetailDto {
     pub has_historical: bool,
     #[schema(example = true)]
     pub has_real_time: bool,
-    #[schema(example = false)]
-    pub has_full_current_year: bool,
+    /// `true`/`false` only while the stored answer still covers the current
+    /// month; `null` means the coverage was last checked up to
+    /// `coverage_checked_until` and has not been re-verified since, so the UI
+    /// renders "not checked since …" instead of a false "No".
+    #[schema(example = false, nullable = true)]
+    pub has_full_current_year: Option<bool>,
+    /// End of the local calendar month the coverage answer covers (the instant
+    /// it stops being reported). `null` when no answer was recorded.
+    #[schema(example = "2026-12-01T00:00:00Z")]
+    pub coverage_checked_until: Option<DateTime<Utc>>,
     /// The newest per-source import run, as of the computation. This is the run
     /// the aggregates were computed from.
     pub last_import: Option<BffDataSourceImportDto>,

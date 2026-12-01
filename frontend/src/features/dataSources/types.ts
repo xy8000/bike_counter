@@ -67,7 +67,13 @@ export interface DataSourceDetail {
   last_data_at: string | null
   has_historical: boolean
   has_real_time: boolean
-  has_full_current_year: boolean
+  /// `true`/`false` only while the stored coverage answer still covers the
+  /// current month; `null` means it was last checked up to
+  /// `coverage_checked_until` and has not been re-verified since.
+  has_full_current_year: boolean | null
+  /// End of the local month the coverage answer covers (the instant it stops
+  /// being reported). `null` when no answer was recorded.
+  coverage_checked_until: string | null
   last_import: DataSourceImport | null
   /// When the aggregates above were computed. They only change after an import,
   /// so this is what the overview's "as of" label shows.

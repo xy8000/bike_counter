@@ -57,7 +57,9 @@ unchanged). `frontend/src/lib/apiUrl.ts` gains the two new path patterns.
 ### 2. Aggregates are computed once, at the end of the import job
 
 The detail page numbers become a read model: one row per data source in the new
-table `data_source_analytics` (`V31__add_data_source_analytics_read_model.sql`).
+table `data_source_analytics` (`V31__add_data_source_analytics_read_model.sql`,
+plus `V32__add_data_source_analytics_invalidation_time.sql` for
+`invalidated_at`).
 
 - **Domain**: `core/domain/data_source_analytics/read_model.rs` holds
   `DataSourceAnalyticsSnapshot` (the numbers, the run they were computed from,
@@ -80,6 +82,17 @@ table `data_source_analytics` (`V31__add_data_source_analytics_read_model.sql`).
   keeps the last good numbers until the next read recomputes them.
 - **Layering**: the job only decides *when*; the store port exposes *what*; the
   Postgres adapter (`data_source_analytics_repository.rs`) owns the SQL.
+- **Ordered writes**: the job preloads after finalizing a run, while the
+  on-demand fallback may still be computing from the same run's earlier state
+  and can arrive last. The upsert is therefore guarded with
+  `WHERE data_source_analytics.computed_at <= EXCLUDED.computed_at`, so the
+  newer computation wins regardless of the write order. `mark_stale` records
+  `invalidated_at = now()`, and the upsert only clears `stale` when its own
+  `computed_at` is newer than that instant — an older fallback write cannot
+  clear an invalidation that happened after it computed.
+- **Status CHECK**: `last_import_status` is constrained to
+  `RUNNING | FINISHED | FAILED` (`V31`), so an unexpected value fails the write
+  instead of turning into a 400 when the detail page parses it.
 
 Why a table and not `data_source_persistent_state` (JSON blob) or columns on
 `data_sources`: the fields are typed and validated (counts, timestamps, flags),
@@ -96,8 +109,18 @@ Two time-dependent badges are **not** frozen as booleans:
 - `has_historical` / `has_real_time` are derived at read time from the stored
   `first_data_at` / `last_data_at` and `now`, exactly as before.
 - `has_full_current_year` is stored with `coverage_checked_until` (the end of
-  the local month current at computation time); once that instant passes the
-  badge reads `false` instead of claiming coverage it never checked.
+  the local month current at computation time). Once that instant passes the
+  answer is **not** a negative: the badge says "not checked since <month>"
+  instead of "No full current year coverage" (a snapshot from 30 November must
+  not claim on 1 December that December has no data). The payload is tri-state
+  end to end: `has_full_current_year: Option<bool>` (`None` = not checked any
+  more, `Some(true)`/`Some(false)` = a genuine answer within the checked month)
+  plus `coverage_checked_until` for the label. `Option<bool>` was chosen over a
+  `coverage_status` enum because it changes the least: the stored column, the
+  domain snapshot and the existing `true`/`false` JSON stay, only the DTO field
+  becomes nullable and one `coverage_checked_until` field is exposed — an enum
+  would add a new type to the domain, the DTO and the frontend for the same
+  three states.
 
 Invalidation: a failed or cancelled import marks the row stale; since the import
 path is the only writer of stations/channels, a changed channel set always ends
@@ -109,9 +132,16 @@ channel hook is needed.
 `GET /api/bff/data-sources/{id}/status` returns the newest run plus its live
 warning/error counters (three indexed lookups). The page polls *that* every 5 s
 while a run is active — the 5 s refresh is preserved — and refetches the
-aggregates and the stations once when the run ends, so the new numbers appear
+aggregates and the stations when the run ends, so the new numbers appear
 without a manual reload. Polling the aggregate payload (or re-running the
 preload) is what made a running import hammer the database before.
+
+The refresh is a convergence, not a one-shot: the job finalizes the run
+*before* it preloads the snapshot, so the first poll after `FINISHED` can still
+refetch the previous numbers. `DataSourceDetail.tsx` therefore counts the run as
+handled only when `detail.data.last_import.started_at` equals the polled run's
+`started_at`, and keeps the status poll alive until then; a bounded per-run
+attempt counter (3) stops a permanently failing detail request from looping.
 
 ### Explicitly: what did and did not get faster
 
@@ -178,7 +208,11 @@ handlers.
   - `a_failing_preload_does_not_fail_the_successful_run`.
 - Postgres adapter (`data_source_analytics_repository.rs`, **CI only**, Docker):
   `the_snapshot_round_trips_through_the_upsert`,
-  `a_failed_import_does_not_overwrite_the_last_good_row`,
+  `a_late_fallback_does_not_overwrite_a_newer_preload` (the newer
+  `computed_at` wins even when the fallback writes last),
+  `a_preload_after_an_invalidation_clears_stale`,
+  `an_older_fallback_does_not_clear_a_newer_invalidation` (the sibling stale
+  hole), `a_failed_import_does_not_overwrite_the_last_good_row`,
   `marking_a_missing_row_stale_is_a_no_op`,
   `deleting_a_data_source_cascades_to_its_snapshot`,
   `a_source_has_no_snapshot_before_it_was_computed`.
@@ -198,8 +232,14 @@ handlers.
   `shows an inline error for the map when only the stations request fails`,
   `polls the status endpoint and refreshes the aggregates when the run
   finishes` (one detail refetch + one stations refetch after the run ends, not
-  one per tick). `api.test.ts` covers the two new fetchers; `apiUrl.test.ts` the
-  two new allowlisted paths.
+  one per tick), `keeps polling until the refreshed payload carries the
+  finished run` (the first two refetches still answer with the old run, the
+  third shows the new numbers), `stops refreshing after a few attempts when the
+  payload never converges` (the bounded attempt counter), and the failed-detail
+  test asserts the static logo placeholder instead of a forever-pulsing
+  skeleton. `ImportStatus.test.tsx` also covers the "not checked since …"
+  badge; `api.test.ts` covers the two new fetchers; `apiUrl.test.ts` the two
+  new allowlisted paths.
 - Playwright (`frontend/e2e/data-sources.spec.ts`):
   `the map and the import table render before the aggregate payload resolves` —
   the detail route is held open via route interception until the map markers and
@@ -211,16 +251,16 @@ handlers.
 - `cargo clippy --all-targets -- -D warnings` — clean.
 - `cargo build --all-targets` — ok.
 - `cargo test --bin bike_counter adapter::driving::rest::tests` — 170 passed.
-- `cargo test --bin bike_counter data_source` — 140 passed; the 15 failures are
-  the Postgres tests (5 of them new) failing on the absent Docker socket
-  (`SocketNotFoundError("/var/run/docker.sock")`), nothing else.
-- Full `cargo test --bin bike_counter` — 912 passed, 80 failed, and every
-  failure is under `adapter::driven::postgres::` (Docker).
-- `prettier --check src e2e`, `tsc --noEmit`, `npm run test:unit:coverage` —
-  clean; 698 tests, `src` statements 95.4 %, branches 89.4 %, functions 95.5 %,
-  lines 96.1 % (above the 80/75/70 gates).
-- Not run here (no Docker / no full stack): the adapter tests, `make coverage`,
-  and `make test-playwright` — see "what only CI can verify" in the PR summary.
+- `cargo test --bin bike_counter data_source` — 142 passed; the 18 failures are
+  every `adapter::driven::postgres::*` test (including the 3 new write-order
+  tests), each failing on the absent Docker socket
+  (`SocketNotFoundError("/var/run/docker.sock")`) at container start —
+  verified programmatically: no non-Postgres test failed.
+- `prettier --check src e2e`, `tsc --noEmit`, `npm run test:unit` — clean; 701
+  tests passed (the three new detail/badge tests included).
+- Not run here (no Docker / no full stack): the adapter tests, the full
+  `cargo test --bin bike_counter` matrix, `make coverage`, and
+  `make test-playwright` — see "what only CI can verify" in the PR summary.
 
 ## Definition of done
 
@@ -230,6 +270,10 @@ handlers.
       is finalized; failure/cancel only invalidates
 - [x] Missing/stale row recomputes once, stores and serves
 - [x] Read model carries the run it came from and `computed_at`
+- [x] Snapshot writes are ordered by `computed_at`, and an invalidation survives
+      a fallback computed before it (`invalidated_at`)
+- [x] The coverage badge is tri-state (`Option<bool>` + `coverage_checked_until`)
+- [x] The page converges on the finalized payload with a bounded retry count
 - [x] Polling uses the cheap status endpoint and still refreshes every 5 s
 - [x] Layering: application decides, port exposes, Postgres adapter owns SQL
 - [x] Same numbers as before (equivalence test)
@@ -245,4 +289,5 @@ handlers.
 - Import throughput and provider-side fetch time.
 - Persisting any view preference (page size, filters, resolution) — the URL
   stays the single source of truth.
-- Regenerating `frontend/e2e/e2e-seed.sql`: V31 is applied by refinery on boot.
+- Regenerating `frontend/e2e/e2e-seed.sql`: V31 and V32 are applied by refinery
+  on boot.

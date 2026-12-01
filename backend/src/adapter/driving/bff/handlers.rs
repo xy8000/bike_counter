@@ -1476,6 +1476,7 @@ pub async fn get_bff_data_source_detail(
         has_historical: detail.has_historical,
         has_real_time: detail.has_real_time,
         has_full_current_year: detail.has_full_current_year,
+        coverage_checked_until: detail.coverage_checked_until,
         last_import,
         aggregates_computed_at: detail.aggregates_computed_at,
     };
