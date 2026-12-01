@@ -9,6 +9,7 @@ use chrono::{DateTime, Datelike, Utc};
 use futures::Stream;
 use uuid::Uuid;
 
+use crate::adapter::driving::rest::tests::fixtures;
 use crate::adapter::driving::rest::tests::fixtures::{
     data_source_a, sample_channel_repository, sample_counting_station_repository,
     sample_job_repository, sample_measurement_repository,
@@ -16,6 +17,7 @@ use crate::adapter::driving::rest::tests::fixtures::{
 use crate::core::application::channel_service::ChannelService;
 use crate::core::application::counting_station_service::CountingStationService;
 use crate::core::application::data_source_service::DataSourceService;
+use crate::core::application::database_storage_service::DatabaseStorageService;
 use crate::core::application::job_service::JobService;
 use crate::core::application::measurement_service::MeasurementService;
 use crate::core::application::opendata_service::OpenDataService;
@@ -51,6 +53,8 @@ use crate::core::domain::data_source::repository_port::DataSourceRepository;
 use crate::core::domain::data_source_analytics::{
     DataSourceAnalyticsServicePort, DataSourceDetail, DataSourceOverview,
 };
+use crate::core::domain::database_storage::model::DatabaseFootprint;
+use crate::core::domain::database_storage::repository_port::StorageFootprintReader;
 use crate::core::domain::error::DomainError;
 use crate::core::domain::health::{HealthService, HealthStatus, ServiceHealthIndicator};
 use crate::core::domain::jobs::job::{Job, JobStatus};
@@ -721,6 +725,40 @@ pub fn sample_provider_health_cache_for(
     Arc::new(ProviderHealthCache::with_default_ttl(
         health_service as Arc<dyn crate::core::domain::health::service_port::HealthServicePort>,
     ))
+}
+
+/// Storage footprint reader double returning a fixed result, so the BFF tests
+/// can drive both the happy path and the "catalog not readable" path without a
+/// database.
+struct StaticStorageFootprintReader {
+    result: Result<DatabaseFootprint, String>,
+}
+
+impl StorageFootprintReader for StaticStorageFootprintReader {
+    fn footprint(&self) -> Result<DatabaseFootprint, DomainError> {
+        self.result.clone().map_err(DomainError::Unavailable)
+    }
+}
+
+/// Database storage service backed by the sample footprint.
+pub fn sample_database_storage_service() -> Arc<DatabaseStorageService> {
+    database_storage_service_with(Ok(fixtures::sample_database_footprint()))
+}
+
+/// Database storage service reporting the catalogs as unreadable (the role
+/// lacks the privilege), for the BFF "unavailable" test.
+pub fn unavailable_database_storage_service() -> Arc<DatabaseStorageService> {
+    database_storage_service_with(Err(
+        "the database role may not read the storage catalogs".to_string()
+    ))
+}
+
+fn database_storage_service_with(
+    result: Result<DatabaseFootprint, String>,
+) -> Arc<DatabaseStorageService> {
+    Arc::new(DatabaseStorageService::with_default_ttl(Arc::new(
+        StaticStorageFootprintReader { result },
+    )))
 }
 
 /// In-memory job repository standing in for the real database. Mutex-backed so

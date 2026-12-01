@@ -6,12 +6,14 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { formatNumber, formatTimestamp } from '../../lib/format'
+import { DatabaseStorageSection } from './DatabaseStorageSection'
 import type { GlobalSummary } from './types'
 
 /// Popup dialogue for the whole-system summary in the header. Only the
 /// `updated …` timestamp stays visible in the top bar; clicking it opens this
 /// dialogue with the counting stations, channels and "bikes / last day" totals
-/// (and repeats the update timestamp so nothing is hidden).
+/// (and repeats the update timestamp so nothing is hidden), followed by the
+/// database storage footprint.
 export function GlobalSummaryDialog({
   summary,
   onClose,
@@ -28,7 +30,7 @@ export function GlobalSummaryDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+      <DialogContent className="max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Global summary</DialogTitle>
           <DialogDescription>Whole-system counting statistics.</DialogDescription>
@@ -41,6 +43,7 @@ export function GlobalSummaryDialog({
             </div>
           ))}
         </dl>
+        <DatabaseStorageSection />
       </DialogContent>
     </Dialog>
   )

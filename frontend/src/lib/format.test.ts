@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   escapeHtml,
+  formatBytes,
   formatFullDate,
   formatFullDateTime,
   formatNumber,
+  formatPercent,
   formatTimestamp,
 } from './format'
 
@@ -38,6 +40,51 @@ describe('formatFullDate', () => {
 describe('formatFullDateTime', () => {
   it('formats a local date-time with date and time components', () => {
     expect(formatFullDateTime(new Date(1998, 11, 31, 14, 5).getTime())).toMatch(/31\.12\.1998/)
+  })
+})
+
+describe('formatBytes', () => {
+  it('renders zero and invalid values as 0 B', () => {
+    expect(formatBytes(0)).toBe('0 B')
+    expect(formatBytes(-1)).toBe('0 B')
+    expect(formatBytes(Number.NaN)).toBe('0 B')
+    expect(formatBytes(Number.POSITIVE_INFINITY)).toBe('0 B')
+  })
+
+  it('keeps whole bytes below 1 kB and rounds them', () => {
+    expect(formatBytes(1)).toBe('1 B')
+    expect(formatBytes(999)).toBe('999 B')
+    expect(formatBytes(1023)).toBe('1023 B')
+  })
+
+  it('switches to binary units at the 1024 boundary', () => {
+    expect(formatBytes(1024)).toBe('1 kB')
+    expect(formatBytes(1536)).toBe('1.5 kB')
+    expect(formatBytes(1024 * 1024)).toBe('1 MB')
+    expect(formatBytes(1_048_576 * 1.5)).toBe('1.5 MB')
+    expect(formatBytes(1024 ** 3)).toBe('1 GB')
+    expect(formatBytes(1024 ** 4)).toBe('1 TB')
+  })
+
+  it('rounds larger values to whole units', () => {
+    // 3.4 GB as reported by pg_database_size for a ~3 GB database.
+    expect(formatBytes(3_650_722_201)).toBe('3.4 GB')
+    expect(formatBytes(340 * 1024 ** 2)).toBe('340 MB')
+  })
+
+  it('handles huge values and caps at petabytes', () => {
+    expect(formatBytes(5.5e15)).toBe('4.9 PB')
+    expect(formatBytes(Number.MAX_SAFE_INTEGER)).toBe('8 PB')
+  })
+})
+
+describe('formatPercent', () => {
+  it('renders one decimal and stays NaN-free', () => {
+    expect(formatPercent(3, 4)).toBe('75 %')
+    expect(formatPercent(3_400_000_000, 3_500_000_000)).toBe('97.1 %')
+    expect(formatPercent(0, 100)).toBe('0 %')
+    expect(formatPercent(5, 0)).toBe('0 %')
+    expect(formatPercent(Number.NaN, 10)).toBe('0 %')
   })
 })
 

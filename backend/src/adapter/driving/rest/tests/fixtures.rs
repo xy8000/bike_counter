@@ -16,6 +16,7 @@ use crate::core::domain::data_source::data_source::value_objects as data_source_
 use crate::core::domain::data_source::provider_message::{
     ProviderMessage, ProviderMessageSeverity,
 };
+use crate::core::domain::database_storage::model::{DatabaseFootprint, TableFootprint};
 use crate::core::domain::jobs::job::{Job, JobStatus};
 use crate::core::domain::measurements::measurement::Measurement;
 use crate::core::domain::measurements::measurement::value_objects as measurement_vo;
@@ -241,4 +242,35 @@ pub fn job_b() -> Job {
 /// Repository fixture holding the two sample jobs.
 pub fn sample_job_repository() -> MockJobRepository {
     MockJobRepository::new(vec![job_a(), job_b()])
+}
+
+/// Storage footprint sample: a dominant `measurements` table plus enough small
+/// relations to exercise the BFF "top N + other" cut (10 tables, 8 are listed).
+/// The sizes are round numbers so the DTO assertions need no arithmetic noise.
+pub fn sample_database_footprint() -> DatabaseFootprint {
+    let mut tables = vec![TableFootprint {
+        name: "measurements".to_string(),
+        total_bytes: 3_400_000_000,
+        heap_bytes: 2_100_000_000,
+        index_bytes: 1_300_000_000,
+        row_estimate: 42_000_000,
+        dead_tuples: 0,
+        last_autovacuum: Some(timestamp()),
+    }];
+    for index in 1..=9u64 {
+        let total_bytes = 1_000_000 - index * 10_000;
+        tables.push(TableFootprint {
+            name: format!("small_table_{index}"),
+            total_bytes,
+            heap_bytes: total_bytes / 2,
+            index_bytes: total_bytes / 2,
+            row_estimate: index as i64,
+            dead_tuples: 0,
+            last_autovacuum: None,
+        });
+    }
+    DatabaseFootprint {
+        database_bytes: 3_600_000_000,
+        tables,
+    }
 }

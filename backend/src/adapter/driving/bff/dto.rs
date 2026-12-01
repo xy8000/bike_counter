@@ -17,6 +17,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::adapter::driving::rest::dto::{CountingStationDto, LinkDto};
+use crate::core::domain::database_storage::model::{DatabaseFootprint, TableFootprint};
 use crate::core::domain::measurements::repository_port::{
     HourTotal, MonthTotal, TimeBucket, WeekdayTotal,
 };
@@ -220,6 +221,103 @@ pub struct GlobalSummaryDto {
 pub struct VersionDto {
     #[schema(example = "0.0.12")]
     pub version: String,
+}
+
+/// Number of tables listed individually by `GET /api/bff/storage`; the smaller
+/// ones are collapsed into `other_tables_bytes` so the payload stays readable.
+pub const STORAGE_TOP_TABLES: usize = 8;
+
+/// One user table of the database storage footprint. All sizes are raw bytes;
+/// the frontend formats them (`formatBytes`), so the API never ships a
+/// locale-dependent `pg_size_pretty` string.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct TableStorageDto {
+    /// Relation name (`measurements`, `measurement_hourly`, …).
+    #[schema(example = "measurements")]
+    pub name: String,
+    /// Heap + indexes + TOAST (`pg_total_relation_size`).
+    #[schema(example = 3400000000u64)]
+    pub total_bytes: u64,
+    /// The table's main heap (`pg_relation_size`, TOAST excluded).
+    #[schema(example = 2100000000u64)]
+    pub heap_bytes: u64,
+    /// Every index of the table (`pg_indexes_size`).
+    #[schema(example = 1300000000u64)]
+    pub index_bytes: u64,
+    /// Estimated live rows (`pg_stat_user_tables.n_live_tup`), not a `count(*)`.
+    #[schema(example = 42000000)]
+    pub row_estimate: i64,
+    /// Rows still occupying space until vacuum rewrites the relation.
+    #[schema(example = 0)]
+    pub dead_tuples: i64,
+    /// Last autovacuum run of the relation, `null` when it never ran.
+    #[schema(example = "2026-09-03T04:12:00Z")]
+    pub last_autovacuum: Option<DateTime<Utc>>,
+}
+
+impl From<TableFootprint> for TableStorageDto {
+    fn from(table: TableFootprint) -> Self {
+        Self {
+            name: table.name,
+            total_bytes: table.total_bytes,
+            heap_bytes: table.heap_bytes,
+            index_bytes: table.index_bytes,
+            row_estimate: table.row_estimate,
+            dead_tuples: table.dead_tuples,
+            last_autovacuum: table.last_autovacuum,
+        }
+    }
+}
+
+/// The database storage footprint returned by `GET /api/bff/storage` and shown
+/// in the header info dialog.
+///
+/// `database_size_bytes` is the whole database (`pg_database_size`); the tables
+/// sum to less because the system catalogs and free-space bookkeeping also live
+/// in the database directory. WAL, other databases in the cluster, the map
+/// tiles and the object store are **not** included.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct DatabaseStorageDto {
+    /// On-disk footprint of this database, heap + indexes + TOAST + catalogs.
+    #[schema(example = 3650722201u64)]
+    pub database_size_bytes: u64,
+    /// Sum of every user table's total size.
+    #[schema(example = 3500000000u64)]
+    pub table_size_bytes: u64,
+    /// Number of user tables in the `public` schema.
+    #[schema(example = 15)]
+    pub table_count: usize,
+    /// The biggest tables, largest first (at most [`STORAGE_TOP_TABLES`]).
+    pub tables: Vec<TableStorageDto>,
+    /// Sum of the tables not listed individually.
+    #[schema(example = 1200000u64)]
+    pub other_tables_bytes: u64,
+}
+
+impl From<DatabaseFootprint> for DatabaseStorageDto {
+    fn from(footprint: DatabaseFootprint) -> Self {
+        let table_size_bytes = footprint.table_bytes();
+        let table_count = footprint.tables.len();
+        let mut tables: Vec<TableStorageDto> = footprint
+            .tables
+            .into_iter()
+            .map(TableStorageDto::from)
+            .collect();
+        // The adapter returns every relation; the list shown in the dialog is
+        // cut to the biggest ones and the tail becomes one "other" row.
+        let others = if tables.len() > STORAGE_TOP_TABLES {
+            tables.split_off(STORAGE_TOP_TABLES)
+        } else {
+            Vec::new()
+        };
+        Self {
+            database_size_bytes: footprint.database_bytes,
+            table_size_bytes,
+            table_count,
+            tables,
+            other_tables_bytes: others.iter().map(|table| table.total_bytes).sum(),
+        }
+    }
 }
 
 /// The **shell** BFF payload for the station overview panel: the station

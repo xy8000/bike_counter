@@ -54,12 +54,13 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::adapter::driving::bff::{
     get_bff_asset_content, get_bff_data_source_detail, get_bff_data_source_imports,
-    get_bff_data_sources, get_bff_global_summary, get_bff_station_detail_graphs,
-    get_bff_station_detail_monthly, get_bff_station_detail_overview, get_bff_station_detail_page,
-    get_bff_station_overview, get_bff_station_overview_stats, get_bff_stations_search,
-    get_bff_stations_sidebar, get_bff_stations_sidebar_stats, get_bff_stations_summary_graphs,
-    get_bff_stations_summary_monthly, get_bff_stations_summary_overview,
-    get_bff_stations_summary_page, get_bff_version, list_bff_stations,
+    get_bff_data_sources, get_bff_database_storage, get_bff_global_summary,
+    get_bff_station_detail_graphs, get_bff_station_detail_monthly, get_bff_station_detail_overview,
+    get_bff_station_detail_page, get_bff_station_overview, get_bff_station_overview_stats,
+    get_bff_stations_search, get_bff_stations_sidebar, get_bff_stations_sidebar_stats,
+    get_bff_stations_summary_graphs, get_bff_stations_summary_monthly,
+    get_bff_stations_summary_overview, get_bff_stations_summary_page, get_bff_version,
+    list_bff_stations,
 };
 use crate::adapter::driving::rest::admin_auth::{AdminAuth, require_admin};
 use crate::adapter::driving::rest::dto::ErrorResponseDto;
@@ -91,6 +92,7 @@ use crate::core::domain::data_source::service_port::DataSourceServicePort;
 use crate::core::domain::data_source::service_port::PersistentStateServicePort;
 use crate::core::domain::data_source::service_port::ProviderMessageServicePort;
 use crate::core::domain::data_source_analytics::DataSourceAnalyticsServicePort;
+use crate::core::domain::database_storage::service_port::DatabaseStorageServicePort;
 use crate::core::domain::health::service_port::HealthServicePort;
 use crate::core::domain::jobs::service_port::JobServicePort;
 use crate::core::domain::measurements::service_port::MeasurementServicePort;
@@ -175,6 +177,7 @@ impl RestApiAdapter {
         data_source_service: Arc<dyn DataSourceServicePort + Send + Sync>,
         job_service: Arc<dyn JobServicePort + Send + Sync>,
         health_service: Arc<dyn HealthServicePort + Send + Sync>,
+        database_storage_service: Arc<dyn DatabaseStorageServicePort + Send + Sync>,
         provider_health: Arc<ProviderHealthCache>,
         persistent_state_service: Arc<dyn PersistentStateServicePort + Send + Sync>,
         provider_message_service: Arc<dyn ProviderMessageServicePort + Send + Sync>,
@@ -194,6 +197,7 @@ impl RestApiAdapter {
                 data_source_service,
                 job_service,
                 health_service,
+                database_storage_service,
                 provider_health,
                 persistent_state_service,
                 provider_message_service,
@@ -318,6 +322,7 @@ fn bff_router() -> Router<AppState> {
         .route("/api/bff/stations/search", get(get_bff_stations_search))
         .route("/api/bff/global-summary", get(get_bff_global_summary))
         .route("/api/bff/version", get(get_bff_version))
+        .route("/api/bff/storage", get(get_bff_database_storage))
         .route(
             "/api/bff/station-overview/{id}",
             get(get_bff_station_overview),

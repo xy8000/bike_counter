@@ -1,5 +1,6 @@
+import { ok } from '@/test-utils/http'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GlobalSummaryDialog } from './GlobalSummaryDialog'
 import type { GlobalSummary } from './types'
 
@@ -9,6 +10,34 @@ const SUMMARY: GlobalSummary = {
   bikes_last_day_total: 42,
   last_update: null,
 }
+
+/// Minimal footprint so the storage section of the dialog resolves (its own
+/// render states are covered in `DatabaseStorageSection.test.tsx`).
+const STORAGE = {
+  database_size_bytes: 1024,
+  table_size_bytes: 1024,
+  table_count: 1,
+  tables: [
+    {
+      name: 'measurements',
+      total_bytes: 1024,
+      heap_bytes: 512,
+      index_bytes: 512,
+      row_estimate: 1,
+      dead_tuples: 0,
+      last_autovacuum: null,
+    },
+  ],
+  other_tables_bytes: 0,
+}
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(STORAGE)))
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 describe('GlobalSummaryDialog', () => {
   it('renders the title and the four facts from the summary', () => {
@@ -39,6 +68,16 @@ describe('GlobalSummaryDialog', () => {
     expect(screen.getByText('Updated')).toBeInTheDocument()
     expect(screen.queryByText('never')).not.toBeInTheDocument()
     expect(screen.getByText(/^\d{2}\.\d{2}/)).toBeInTheDocument()
+  })
+
+  it('renders the storage section below the counting facts', async () => {
+    render(<GlobalSummaryDialog summary={SUMMARY} onClose={vi.fn()} />)
+
+    expect(screen.getByText('Storage')).toBeInTheDocument()
+    expect(await screen.findByText('measurements')).toBeInTheDocument()
+    // The counting facts are still there (the storage block is additive).
+    expect(screen.getByText('Counting stations')).toBeInTheDocument()
+    expect(screen.getByText('Bikes / last day')).toBeInTheDocument()
   })
 
   it('invokes onClose when the dialog is dismissed', () => {

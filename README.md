@@ -187,7 +187,11 @@ Machine consumers get two HTTP surfaces plus a bulk export:
   list. Each row carries the canonical `RUNNING` / `FINISHED` / `FAILED` status,
   and a running import's warnings, errors, new measurements and new stations
   are updated live while the job runs; the page polls every 5 seconds until the
-  run finishes.
+  run finishes. The header info dialog additionally reports the **database
+  storage footprint** (`/api/bff/storage`): the database total plus the biggest
+  tables with their heap/index split, row estimate, dead tuples and last
+  autovacuum, all as raw bytes (the frontend formats them) and read from the
+  Postgres catalogs, so the numbers are cross-checkable with `\l+` / `\dt+`.
 
 The complete endpoint reference (parameters, schemas, examples) is served by
 Swagger-UI at <http://localhost:8080/swagger-ui/>. The backend port is published

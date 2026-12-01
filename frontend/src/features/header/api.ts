@@ -1,4 +1,4 @@
-import type { GlobalSummary, VersionResponse } from './types'
+import type { DatabaseStorage, GlobalSummary, VersionResponse } from './types'
 
 /// Load the whole-system summary for the header. With `excludeNewStations` (the
 /// Bike-Trends setting) the "bikes / last day" total only counts stations that
@@ -16,4 +16,13 @@ export async function fetchBackendVersion(): Promise<string> {
   if (!response.ok) throw new Error(`version responded with ${response.status}`)
   const data = (await response.json()) as VersionResponse
   return data.version
+}
+
+/// Load the database storage footprint for the header info dialog. Fetched when
+/// the dialog opens (never on page load), because catalog sizes are not needed
+/// to render any page.
+export async function fetchDatabaseStorage(): Promise<DatabaseStorage> {
+  const response = await fetch('/api/bff/storage')
+  if (!response.ok) throw new Error(`storage responded with ${response.status}`)
+  return (await response.json()) as DatabaseStorage
 }
