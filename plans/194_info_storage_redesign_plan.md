@@ -54,12 +54,24 @@ A small re-design, not a new component: same data, same test ids, same API.
 
 Typography stays on the existing scale and the theme tokens are untouched.
 
-## Mobile
+## Mobile — and the overflow bug behind "Screenshot zwei"
 
-- Dialog stays `max-w-[calc(100%-2rem)]`; measured at 320 px: 16 px to both edges, and at
-  390 px: 16 px as well — no horizontal overflow, no label truncated at 320 px.
-- No new interactive element, so no touch-target question; the dialog's close button is
-  unchanged.
+The 320 px check exposed a real bug, not a styling nit: the dialog rendered **45 px wider
+than its own box** and clipped the right column. Cause: `DialogContent` is a CSS grid, and
+every level of my subtree (`section → ul → li → row`) defaults to `min-width: auto`. The
+truncating label therefore contributed its *full* text width to the min-content size, the
+grid column grew to 283 px inside a 238 px content box, and `overflow-y: auto` clipped the
+difference.
+
+- Fix: `min-w-0` on the whole chain (`section`, `ul`, `li`, row), so the label can actually
+  ellipsise. Measured after: `scrollWidth == clientWidth` (286 px) at 320 px.
+- The percentage column is **hidden below `sm`**: at 320 px it cost 68 px and truncated
+  every label; the proportional bar already carries that information, and the exact number
+  returns as soon as there is room.
+- Bars are **strictly proportional** now (no 2 % floor): the floor turned every small table
+  into a stray dot that read like a bullet, and it claimed 2 % for a 0.1 % table.
+- Verified at 320 / 390 / 1280 px: no overflow, one right edge for the size column, no
+  clipped label.
 
 ## Verification
 

@@ -28,13 +28,15 @@ function tableLabel(name: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/// Bar width of one row, as a percentage of the table total. Clamped to a
-/// visible minimum so a tiny table still shows a sliver instead of nothing —
-/// but only when it has bytes at all, so `0 %` never draws a bar.
+/// Bar width of one row, strictly proportional to its share. There is no
+/// minimum: a 2 % floor turned every small table into a stray dot that read as a
+/// bullet, and a bar that claims 2 % for a 0.1 % table is simply wrong. Below
+/// ~1 % the bar is effectively invisible, which is the honest picture — the
+/// exact number is in the percentage column.
 function barWidth(bytes: number, total: number): number {
   if (!Number.isFinite(bytes) || bytes <= 0) return 0
   if (!Number.isFinite(total) || total <= 0) return 0
-  return Math.min(100, Math.max(2, (bytes / total) * 100))
+  return Math.min(100, (bytes / total) * 100)
 }
 
 /// One size row. Size and share have fixed widths, so both columns line up from
@@ -47,14 +49,16 @@ function StorageRow({
   tableTotal,
 }: Readonly<{ name: string; totalBytes: number; tableTotal: number }>) {
   return (
-    <li className="flex flex-col gap-1.5" data-testid="storage-table">
-      <div className="flex items-baseline gap-3 text-sm">
+    <li className="flex min-w-0 flex-col gap-1.5" data-testid="storage-table">
+      <div className="flex min-w-0 items-baseline gap-3 text-sm">
         <span className="min-w-0 flex-1 truncate" title={name}>
           {tableLabel(name)}
         </span>
         <span className="w-16 shrink-0 text-right tabular-nums">{formatBytes(totalBytes)}</span>
+        {/* The bar already shows the proportion; on a phone the column costs more
+            (it truncates every label) than the number adds. */}
         <span
-          className="w-14 shrink-0 text-right text-xs text-muted-foreground tabular-nums"
+          className="hidden w-14 shrink-0 text-right text-xs text-muted-foreground tabular-nums sm:block"
           data-testid="storage-share"
         >
           {formatPercent(totalBytes, tableTotal)}
@@ -85,7 +89,7 @@ function StorageFacts({ storage }: Readonly<{ storage: DatabaseStorage }>) {
       <p className="text-xs text-muted-foreground">
         {formatNumber(storage.table_count)} tables, shares of the table total.
       </p>
-      <ul className="flex flex-col gap-3">
+      <ul className="flex min-w-0 flex-col gap-3">
         {storage.tables.map((table) => (
           <StorageRow
             key={table.name}
@@ -117,7 +121,10 @@ export function DatabaseStorageSection() {
   const { storage, error } = useDatabaseStorage()
 
   return (
-    <section aria-labelledby="storage-heading" className="flex flex-col gap-3 border-t pt-3">
+    <section
+      aria-labelledby="storage-heading"
+      className="flex min-w-0 flex-col gap-3 border-t pt-3"
+    >
       <div className="flex items-baseline justify-between gap-3">
         <h3 id="storage-heading" className="text-xs font-medium text-muted-foreground">
           Storage
