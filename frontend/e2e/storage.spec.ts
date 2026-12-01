@@ -62,8 +62,10 @@ test('the header info dialog shows the database storage footprint', async ({ pag
   expect(sum).toBeGreaterThan(99)
   expect(sum).toBeLessThan(101)
 
-  // The "why" line explains why a size can stay high after a delete.
-  await expect(dialog.getByText(/Postgres never shrinks a relation file/)).toBeVisible()
+  // The footnote explains why a size can stay high after a delete.
+  await expect(
+    dialog.getByText(/Postgres does not shrink a relation file after deletes/),
+  ).toBeVisible()
 })
 
 test('the storage block reports unavailable without breaking the info dialog', async ({ page }) => {
