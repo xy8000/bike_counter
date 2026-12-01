@@ -49,11 +49,22 @@ impl ReadinessCache {
     }
 
     /// Records an answer as observed at `now`.
+    ///
+    /// Observations are not applied in order — a read that started before
+    /// `mark_rollups_ready` can finish after it — so an older observation never
+    /// replaces a newer one. Without this, a slow read could put `false` back over
+    /// the write-through and needlessly re-run a full backfill.
     fn store(&self, now: Instant, ready: bool) {
-        *self.lock() = Some((now, ready));
+        let mut entry = self.lock();
+        if entry.is_some_and(|(at, _)| at > now) {
+            return;
+        }
+        *entry = Some((now, ready));
     }
 
-    /// A poisoned lock only loses a cache entry, which is always safe to recompute.
+    /// Recovers the last observed entry from a poisoned lock. That entry is still
+    /// TTL-bounded, so recovering it can never produce an unbounded stale answer —
+    /// and nothing in the critical section can panic, so this branch is defensive.
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<(Instant, bool)>> {
         self.entry.lock().unwrap_or_else(|error| error.into_inner())
     }
@@ -3483,13 +3494,20 @@ mod tests {
     }
 
     /// The readiness answer is cached with an age, so a rebuild announced in the
-    /// database is honoured instead of being masked for the life of the process.
+    /// database is honoured on a process that already served the old answer — the
+    /// exact case the previous `AtomicBool` made impossible.
     #[test]
     fn a_database_side_rebuild_is_noticed_once_the_cached_answer_expires() {
         let TestRepo {
             pool, _container, ..
         } = test_repository();
-        let repository = PostgresMeasurementRepository::new(&pool);
+        // Long enough that the assertions below cannot race the expiry, short
+        // enough to keep the suite quick.
+        let repository = PostgresMeasurementRepository {
+            pool: pool.clone(),
+            readiness: super::ReadinessCache::default(),
+            readiness_ttl: std::time::Duration::from_millis(1000),
+        };
 
         assert!(!repository.rollups_ready().unwrap());
         repository.mark_rollups_ready().unwrap();
@@ -3512,14 +3530,12 @@ mod tests {
             "a fresh answer is still considered valid — this is the cache, not a bug"
         );
 
-        // A repository whose answers never go stale is the deterministic stand-in
-        // for "the TTL has elapsed": it must see the flip.
-        let uncached = PostgresMeasurementRepository {
-            pool: pool.clone(),
-            readiness: super::ReadinessCache::default(),
-            readiness_ttl: std::time::Duration::ZERO,
-        };
-        assert!(!uncached.rollups_ready().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+
+        assert!(
+            !repository.rollups_ready().unwrap(),
+            "once the answer expires the same instance must see the rebuild"
+        );
     }
 }
 
@@ -3580,5 +3596,19 @@ mod readiness_cache_tests {
         cache.store(now, false);
         cache.store(now, true);
         assert_eq!(cache.get(now, READINESS_TTL), Some(true));
+    }
+
+    #[test]
+    fn an_older_observation_never_replaces_a_newer_one() {
+        let cache = ReadinessCache::default();
+        let now = Instant::now();
+        // A read that began before `mark_rollups_ready` and finished after it must
+        // not undo the write-through.
+        cache.store(now + Duration::from_millis(5), true);
+        cache.store(now, false);
+        assert_eq!(
+            cache.get(now + Duration::from_millis(5), READINESS_TTL),
+            Some(true)
+        );
     }
 }

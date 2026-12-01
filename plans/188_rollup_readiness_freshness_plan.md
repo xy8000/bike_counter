@@ -33,12 +33,24 @@ The answer is cached, but no longer forever:
   observation.
 - `mark_rollups_ready` writes through, so the process that completed a backfill switches to the
   rollups immediately instead of waiting for the next expiry.
+- Observations are applied newest-wins: `store` refuses an observation older than the one it holds,
+  because a read that started before the write-through can finish after it and would otherwise put
+  `false` back for the rest of the window.
+
+One behavioural consequence, stated because it is new: the old cache only ever stored `true`, so
+`false` was re-read on every call. Caching `false` for the TTL means a replica that has just seen "not
+ready" waits up to five seconds before noticing the other replica's completed backfill, and in that
+window `run_if_due` may decide to run a full backfill itself. The job's `acquire` lock makes the second
+run a no-op, so the cost is a skipped tick, not duplicated work.
 
 Why a TTL rather than always reading: the steady state is the common case and it is exactly the case
 the old cache was there for. Five seconds is short enough that a database-side change is honoured
-"immediately" in human terms and long enough that a burst of analytics requests pays the extra query
-once. Zero would also be correct; it is a one-row lookup. If profiling ever shows the query matters,
-the TTL is the knob — not the correctness.
+"immediately" in human terms, and long enough that a stream of requests collapses to one query per
+window. It is **not** single-flight: there is no lock around the miss path, so N concurrent requests
+arriving right after an expiry each run the one-row `SELECT`. At this cost that is deliberate — the
+same accepted trade-off the provider-health cache documents — and it is stated here so nobody mistakes
+the TTL for a guarantee of one query. Zero would also be correct; the TTL is the knob, not the
+correctness.
 
 `readiness_ttl` is a field, not a constant read at the call site, so tests can build a repository with
 `Duration::ZERO` and prove the read-through path without sleeping for five seconds.
@@ -57,8 +69,11 @@ the TTL is the knob — not the correctness.
 ## Definition of done
 
 - [x] no unbounded cache of `backfilled` anywhere
-- [x] a flip in either direction becomes visible without a restart
-- [x] the write-through path is covered by a test
+- [x] a flip in either direction becomes visible without a restart — proved on the **same**
+      repository instance (1 s TTL, flip, wait, observe), which the first version of the test did not
+- [x] the write-through is covered — directly by `a_later_store_replaces_the_earlier_one` and
+      `an_older_observation_never_replaces_a_newer_one`, indirectly by the immediate `true` in the
+      Postgres test
 - [x] the field/struct comment no longer claims the flag is write-once
 - [x] the TTL is a documented constant with its rationale
 

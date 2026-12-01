@@ -405,6 +405,10 @@ pub trait MeasurementRepository {
     /// the analytics must read the raw table (the pre-rollup behaviour) so a fresh
     /// deploy serves correct numbers instead of zeros while the rollups are still
     /// being built. Defaults to `true` so rollup-unaware doubles read raw.
+    ///
+    /// Implementations may answer from a short-lived cache: the answer may lag a
+    /// database-side change by up to a few seconds, and callers must not treat it
+    /// as a transaction-consistent read.
     fn rollups_ready(&self) -> Result<bool, DomainError> {
         Ok(true)
     }
