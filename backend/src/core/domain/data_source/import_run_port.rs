@@ -106,6 +106,13 @@ pub trait DataImportRunRepository: Send + Sync {
     /// `FAILED`/`CANCELLED`), or an unlinked run (`job_id IS NULL`) that started
     /// before `older_than`. Returns the number of rows finalized.
     ///
+    /// A job-linked run mirrors the job status faithfully: `FINISHED` stays
+    /// `FINISHED`, while `FAILED`/`CANCELLED` become `FAILED` with a message
+    /// naming the job status (`abandoned: aggregate job <status>`), so an
+    /// abandoned import can never enter the successful-only average duration.
+    /// An existing non-null `failure_message` is preserved. An unlinked run has
+    /// no job status to mirror and keeps the historical `FINISHED` outcome.
+    ///
     /// A per-source run is normally transitioned by its owning worker thread,
     /// which may be gone (crash/restart) or stuck in a provider call when its
     /// aggregate job is cancelled, so the run would otherwise stay `RUNNING` and

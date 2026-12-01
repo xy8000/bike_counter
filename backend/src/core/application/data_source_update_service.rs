@@ -522,6 +522,11 @@ impl DataSourceUpdateService {
                     self.data_source_repository
                         .update_last_updated(data_source_id, Utc::now())?;
                 }
+                // A not-completed (deadline-limited) import is still recorded as
+                // FINISHED on purpose: a partial batch succeeded, its watermark
+                // is checkpointed and the next run resumes from there. It
+                // therefore counts towards the successful-only average duration
+                // of the source (see `list_page_by_data_source`).
                 // Persist the run's earliest/latest measurement timestamps as
                 // the source's measurement bounds (the data-source detail page
                 // reads these instead of scanning the history).
@@ -561,10 +566,16 @@ impl DataSourceUpdateService {
             }
             Err(DomainError::Cancelled) => {
                 // Graceful cooperative stop: the watermark is already
-                // checkpointed. Record the per-source phase as finished and
-                // finish the import run so the source does not appear stuck;
-                // the aggregate job itself is finalized as CANCELLED by
-                // `execute`/`finalize`.
+                // checkpointed, so the per-source phase is recorded as finished
+                // and the source does not appear stuck; the aggregate job itself
+                // is finalized as CANCELLED by `execute`/`finalize`.
+                //
+                // The run must NOT be finished here: `finish()` stores status
+                // FINISHED (and clears `failure_message`), which would put a
+                // cancelled import into the successful bucket and pollute the
+                // successful-only "average import duration". A cancelled run
+                // therefore ends as FAILED with the explicit message "cancelled"
+                // — same shape as the error arm below, and no new status value.
                 if let Err(status_error) = self.job_repository.update_metadata(
                     job_id,
                     &status_key(data_source_id),
@@ -574,8 +585,18 @@ impl DataSourceUpdateService {
                         "Failed to record FINISHED status for {data_source_id:?}: {status_error:?}"
                     );
                 }
-                if let Err(run_error) = self.import_run_repository.finish(run_id, Utc::now()) {
-                    tracing::error!("Failed to finish import run {run_id}: {run_error:?}");
+                let facts = ImportRunFacts {
+                    warning_count,
+                    error_count,
+                    ..ImportRunFacts::default()
+                };
+                if let Err(run_error) = self.import_run_repository.fail_with_facts(
+                    run_id,
+                    Utc::now(),
+                    "cancelled",
+                    facts,
+                ) {
+                    tracing::error!("Failed to fail import run {run_id}: {run_error:?}");
                 }
                 Ok(())
             }
@@ -658,7 +679,7 @@ mod tests {
     use crate::core::domain::counting_stations::repository_port::CountingStationRepository;
     use crate::core::domain::data_source::data_source::DataSource;
     use crate::core::domain::data_source::data_source::value_objects::Id as DataSourceId;
-    use crate::core::domain::data_source::import_run::DataImportRun;
+    use crate::core::domain::data_source::import_run::{DataImportRun, ImportRunStatus};
     use crate::core::domain::data_source::import_run_port::DataImportRunRepository;
     use crate::core::domain::data_source::provider_port::{
         ChannelRecord, CountingStationRecord, DataProvider, MeasurementRecord, ProviderError,
@@ -1564,6 +1585,28 @@ mod tests {
         fn set_fail_progress(&self, fail: bool) {
             *self.fail_progress.lock().unwrap() = fail;
         }
+
+        /// Applies a terminal transition to the stored run, like the Postgres
+        /// adapter would, so tests can assert the persisted end state.
+        fn transition(
+            &self,
+            id: Uuid,
+            status: ImportRunStatus,
+            finished_at: DateTime<Utc>,
+            failure_message: Option<String>,
+        ) {
+            if let Some(run) = self
+                .runs
+                .lock()
+                .unwrap()
+                .iter_mut()
+                .find(|run| run.id == id)
+            {
+                run.status = status;
+                run.finished_at = Some(finished_at);
+                run.failure_message = failure_message;
+            }
+        }
     }
 
     impl DataImportRunRepository for MemoryImportRunRepository {
@@ -1583,22 +1626,29 @@ mod tests {
             Ok(())
         }
 
-        fn finish(&self, _id: Uuid, _finished_at: DateTime<Utc>) -> Result<(), DomainError> {
+        fn finish(&self, id: Uuid, finished_at: DateTime<Utc>) -> Result<(), DomainError> {
             if *self.fail_finish.lock().unwrap() {
                 return Err(DomainError::Database("finish run failed".to_string()));
             }
+            self.transition(id, ImportRunStatus::Finished, finished_at, None);
             Ok(())
         }
 
         fn fail(
             &self,
-            _id: Uuid,
-            _finished_at: DateTime<Utc>,
-            _message: &str,
+            id: Uuid,
+            finished_at: DateTime<Utc>,
+            message: &str,
         ) -> Result<(), DomainError> {
             if *self.fail_fail.lock().unwrap() {
                 return Err(DomainError::Database("fail run failed".to_string()));
             }
+            self.transition(
+                id,
+                ImportRunStatus::Failed,
+                finished_at,
+                Some(message.to_string()),
+            );
             Ok(())
         }
 
@@ -1950,8 +2000,9 @@ mod tests {
             vec![measured_runtime(t0)],
         );
 
-        // The import loop honors the request at the next batch boundary and the
-        // source is recorded as a graceful (partial) success...
+        // The import loop honors the request at the next batch boundary; the
+        // source's run is recorded as FAILED ("cancelled") so it stays out of
+        // the average...
         let outcome = service.run_updates(job.id);
         assert!(outcome.is_ok());
 
@@ -1959,6 +2010,46 @@ mod tests {
         service.finalize(job.id, &job.name, outcome);
         let stored = job_repo.find_by_id(job.id).unwrap().unwrap();
         assert_eq!(stored.status, JobStatus::Cancelled);
+    }
+
+    #[test]
+    fn cancelled_import_ends_the_run_failed_with_a_message() {
+        let t0 = DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let job_repo = Arc::new(MockJobRepository::new(Vec::new()));
+        let data_source_repo = Arc::new(MockDataSourceRepository::new(vec![data_source()]));
+        let import_runs = Arc::new(MemoryImportRunRepository::default());
+        // Seed a RUNNING aggregate job whose cancellation has been requested.
+        let job = running_job(DATA_SOURCE_UPDATE_JOB_TYPE, Utc::now());
+        job_repo.insert(job.clone()).unwrap();
+        job_repo.request_cancellation(job.id).unwrap();
+
+        let service = service_with_import_runs(
+            job_repo.clone(),
+            data_source_repo,
+            import_runs.clone(),
+            vec![measured_runtime(t0)],
+        );
+
+        let outcome = service.run_updates(job.id);
+        assert!(outcome.is_ok(), "a cooperative stop is a partial success");
+
+        // The run is NOT finished: a cancelled import must stay out of the
+        // successful-only average duration. It ends FAILED with the explicit
+        // message "cancelled".
+        let runs = import_runs.runs.lock().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            runs[0].status,
+            ImportRunStatus::Failed,
+            "a cancelled import must not be recorded as FINISHED"
+        );
+        assert_eq!(runs[0].failure_message.as_deref(), Some("cancelled"));
+        assert!(
+            runs[0].finished_at.is_some(),
+            "a cancelled run still carries its end timestamp"
+        );
     }
 
     #[test]
@@ -2881,11 +2972,11 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_source_logs_when_import_run_finish_fails() {
+    fn cancelled_source_logs_when_import_run_fail_fails() {
         let job_repo = Arc::new(MockJobRepository::new(Vec::new()));
         let data_source_repo = Arc::new(MockDataSourceRepository::new(vec![data_source()]));
         let import_runs = Arc::new(MemoryImportRunRepository::default());
-        import_runs.set_fail_finish(true);
+        import_runs.set_fail_fail(true);
         let job = running_job(DATA_SOURCE_UPDATE_JOB_TYPE, Utc::now());
         job_repo.insert(job.clone()).unwrap();
         job_repo.request_cancellation(job.id).unwrap();

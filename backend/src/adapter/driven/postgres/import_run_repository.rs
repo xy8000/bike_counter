@@ -314,13 +314,22 @@ impl DataImportRunRepository for PostgresImportRunRepository {
         // Job-linked orphans: a RUNNING run whose aggregate job already reached a
         // terminal state was abandoned by a worker that is gone or stuck (a
         // healthy worker finalizes its own run before the job goes terminal).
-        // Finished-at mirrors the job's own finish time so the UI duration is
-        // accurate.
+        // The run's status mirrors the job faithfully: a FINISHED job means the
+        // import (and therefore its duration) may count as successful, while a
+        // FAILED/CANCELLED job means the run failed and must stay out of the
+        // successful-only average duration. The job status is named in the
+        // message so the reason is visible, and an existing `failure_message` is
+        // never overwritten. Finished-at mirrors the job's own finish time so the
+        // UI duration is accurate.
         let job_linked = client
             .execute(
                 "UPDATE data_source_imports AS dsi \
-                 SET status = 'FINISHED', finished_at = COALESCE(j.finished_at, now()), \
-                     failure_message = NULL \
+                 SET status = CASE WHEN j.status = 'FINISHED' THEN 'FINISHED' ELSE 'FAILED' END, \
+                     finished_at = COALESCE(j.finished_at, now()), \
+                     failure_message = COALESCE( \
+                         dsi.failure_message, \
+                         CASE WHEN j.status = 'FINISHED' THEN NULL \
+                              ELSE 'abandoned: aggregate job ' || j.status END) \
                  FROM jobs j \
                  WHERE dsi.status = 'RUNNING' \
                    AND j.id = dsi.job_id \
@@ -330,6 +339,9 @@ impl DataImportRunRepository for PostgresImportRunRepository {
             .map_err(|error| DomainError::Database(super::db_error(&error)))?;
         // Unlinked-orphan safety net: a RUNNING run without a job reference that
         // started before `older_than` can never be finalized by a live worker.
+        // There is no job status to mirror here, and no evidence the import
+        // failed (it may well have completed before its bookkeeping), so it
+        // keeps the historical FINISHED outcome.
         let unlinked = client
             .execute(
                 "UPDATE data_source_imports \
@@ -697,14 +709,55 @@ mod tests {
             )
             .unwrap();
 
+        // A cancelled import ends FAILED with the message "cancelled" (the
+        // update service's Cancelled arm) and must not shape the average, even
+        // though it is one of the shortest runs.
+        let cancelled_started_at = base + Duration::minutes(5);
+        let cancelled =
+            DataImportRun::start(Uuid::new_v4(), data_source_id, None, cancelled_started_at);
+        db.repository.insert(&cancelled).unwrap();
+        db.repository
+            .fail(
+                cancelled.id,
+                cancelled_started_at + Duration::seconds(1),
+                "cancelled",
+            )
+            .unwrap();
+
+        // An orphaned RUNNING run whose aggregate job FAILED is finalized by the
+        // reaper as FAILED (not FINISHED), so it stays out of the average too.
+        let mut client = db.raw_client();
+        let failed_job = insert_job(&mut client, "FAILED");
+        drop(client);
+        let orphan_started_at = base + Duration::minutes(6);
+        let orphan = DataImportRun::start(
+            Uuid::new_v4(),
+            data_source_id,
+            Some(failed_job),
+            orphan_started_at,
+        );
+        db.repository.insert(&orphan).unwrap();
+        db.repository
+            .finalize_orphaned_running(base + Duration::days(1))
+            .unwrap();
+
         let first_page = db
             .repository
             .list_page_by_data_source(data_source_id, 0, 2)
             .unwrap();
-        assert_eq!(first_page.total, 4);
+        assert_eq!(first_page.total, 6);
         assert_eq!(first_page.items.len(), 2);
-        assert_eq!(first_page.items[0].id, failed.id, "newest run first");
-        assert_eq!(first_page.items[1].id, finished_ids[2]);
+        assert_eq!(first_page.items[0].id, orphan.id, "newest run first");
+        assert_eq!(
+            first_page.items[0].status.as_str(),
+            "FAILED",
+            "an orphan of a failed job is not a successful run"
+        );
+        assert_eq!(
+            first_page.items[0].failure_message.as_deref(),
+            Some("abandoned: aggregate job FAILED")
+        );
+        assert_eq!(first_page.items[1].id, cancelled.id);
         assert_eq!(
             first_page.average_duration_seconds,
             Some(20),
@@ -715,16 +768,16 @@ mod tests {
             .repository
             .list_page_by_data_source(data_source_id, 2, 2)
             .unwrap();
-        assert_eq!(second_page.total, 4);
+        assert_eq!(second_page.total, 6);
         assert_eq!(second_page.items.len(), 2);
-        assert_eq!(second_page.items[0].id, finished_ids[1]);
-        assert_eq!(second_page.items[1].id, finished_ids[0]);
+        assert_eq!(second_page.items[0].id, failed.id);
+        assert_eq!(second_page.items[1].id, finished_ids[2]);
 
         let beyond_end = db
             .repository
             .list_page_by_data_source(data_source_id, 10, 2)
             .unwrap();
-        assert_eq!(beyond_end.total, 4);
+        assert_eq!(beyond_end.total, 6);
         assert!(beyond_end.items.is_empty());
         assert_eq!(beyond_end.average_duration_seconds, Some(20));
     }
@@ -819,6 +872,124 @@ mod tests {
                 .unwrap()
                 .get(0);
             assert_eq!(status, expected, "run {id} must stay {expected}");
+        }
+    }
+
+    /// Inserts a minimal `data_source_update` job that already finished at
+    /// `finished_at` with an explicit terminal status, and returns its id.
+    fn insert_finished_job(
+        client: &mut postgres::Client,
+        status: &str,
+        finished_at: DateTime<Utc>,
+    ) -> Uuid {
+        let id = Uuid::new_v4();
+        client
+            .execute(
+                "INSERT INTO jobs \
+                 (id, name, job_type, status, started_at, finished_at, failure_message, metadata) \
+                 VALUES ($1, 'data source update', 'data_source_update', $2, $3, $3, NULL, \
+                         '{}'::jsonb)",
+                &[&id, &status, &finished_at],
+            )
+            .unwrap();
+        id
+    }
+
+    #[test]
+    fn finalize_orphaned_running_maps_the_terminal_job_status_faithfully() {
+        let db = TestDb::new();
+        let source_finished = db.create_data_source("Bonn");
+        let source_failed = db.create_data_source("Münster");
+        let source_cancelled = db.create_data_source("Hamburg");
+        let source_existing = db.create_data_source("Leipzig");
+
+        let started_at = DateTime::parse_from_rfc3339("2024-01-01T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let job_finished_at = started_at + Duration::seconds(30);
+
+        let mut client = db.raw_client();
+        let finished_job = insert_finished_job(&mut client, "FINISHED", job_finished_at);
+        let failed_job = insert_finished_job(&mut client, "FAILED", job_finished_at);
+        let cancelled_job = insert_finished_job(&mut client, "CANCELLED", job_finished_at);
+        drop(client);
+
+        let finished_run = DataImportRun::start(
+            Uuid::new_v4(),
+            source_finished,
+            Some(finished_job),
+            started_at,
+        );
+        db.repository.insert(&finished_run).unwrap();
+        let failed_run =
+            DataImportRun::start(Uuid::new_v4(), source_failed, Some(failed_job), started_at);
+        db.repository.insert(&failed_run).unwrap();
+        let cancelled_run = DataImportRun::start(
+            Uuid::new_v4(),
+            source_cancelled,
+            Some(cancelled_job),
+            started_at,
+        );
+        db.repository.insert(&cancelled_run).unwrap();
+        // A run that already carries a failure message: the reaper must keep it
+        // instead of replacing it with the generic "abandoned" text.
+        let mut existing_message_run = DataImportRun::start(
+            Uuid::new_v4(),
+            source_existing,
+            Some(failed_job),
+            started_at,
+        );
+        existing_message_run.failure_message = Some("earlier provider warning".to_string());
+        db.repository.insert(&existing_message_run).unwrap();
+
+        let reaped = db
+            .repository
+            .finalize_orphaned_running(started_at + Duration::hours(1))
+            .unwrap();
+        assert_eq!(
+            reaped, 4,
+            "every RUNNING run under a terminal job is reaped"
+        );
+
+        let mut client = db.raw_client();
+        for (id, expected_status, expected_message) in [
+            (finished_run.id, "FINISHED", None),
+            (
+                failed_run.id,
+                "FAILED",
+                Some("abandoned: aggregate job FAILED"),
+            ),
+            (
+                cancelled_run.id,
+                "FAILED",
+                Some("abandoned: aggregate job CANCELLED"),
+            ),
+            (
+                existing_message_run.id,
+                "FAILED",
+                Some("earlier provider warning"),
+            ),
+        ] {
+            let row = client
+                .query_one(
+                    "SELECT status, failure_message, finished_at \
+                     FROM data_source_imports WHERE id = $1",
+                    &[&id],
+                )
+                .unwrap();
+            let status: String = row.get(0);
+            let message: Option<String> = row.get(1);
+            let finished_at: Option<DateTime<Utc>> = row.get(2);
+            assert_eq!(
+                status, expected_status,
+                "run {id} must end {expected_status}"
+            );
+            assert_eq!(message.as_deref(), expected_message, "run {id} message");
+            assert_eq!(
+                finished_at,
+                Some(job_finished_at),
+                "run {id} mirrors the job's finish time"
+            );
         }
     }
 }
