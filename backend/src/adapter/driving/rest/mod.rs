@@ -163,7 +163,7 @@ impl RestApiAdapter {
     /// the same.
     pub fn new(services: RestServices, config: RestApiConfig) -> Self {
         Self {
-            app_state: AppState::from(services),
+            app_state: services,
             config,
         }
     }
