@@ -1,6 +1,7 @@
 # 192 — Release v0.0.13
 
-Status: prepared — tag `v0.0.13` created locally, not pushed
+Status: released — merged as `3867956` (#87), tag `v0.0.13` pushed, images and
+GitHub release published 2026-12-01T19:57:34Z
 
 ## Scope
 
@@ -65,7 +66,18 @@ names, release prose), the `VersionDto` example in `adapter/driving/bff/dto.rs`,
 - [x] the release-prep PR is green and merged
 - [x] `main`'s CI for the merge commit is green
 - [x] annotated, signed tag `v0.0.13` exists locally
-- [ ] tag pushed (on explicit instruction) — publishes `0.0.13` + `latest` for amd64/arm64 and the GitHub release
+- [x] tag pushed — release run `46704573158` green (audit gate, both images, GitHub release)
+
+## Published artifacts (registry digests, resolved after the run)
+
+| Image | `0.0.13` | `latest` | Archs |
+| --- | --- | --- | --- |
+| `xy8000/bike-counter-backend` | `sha256:e02d69f5d51b1619b6dceaa44e4e554605d0916190eab90b145dd5ca58e4a4f9` | same | amd64, arm64 |
+| `xy8000/bike-counter-frontend` | `sha256:68816544afa6afc8b647cf4682de54463fe9feb1fae053b13401578409104265` | same | amd64, arm64 |
+
+Checked with `verify-image-digests.py` against the Docker Hub registry API: tag and `latest` resolve to the
+same manifest index in both cases, so a `docker pull …:latest` and `docker pull …:0.0.13` are the same bits.
+Release: https://github.com/xy8000/bike_counter/releases/tag/v0.0.13
 
 ## Out of scope
 
