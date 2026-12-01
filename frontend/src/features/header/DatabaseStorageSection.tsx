@@ -51,7 +51,13 @@ function StorageRow({
   return (
     <li className="flex min-w-0 flex-col gap-1.5" data-testid="storage-table">
       <div className="flex min-w-0 items-baseline gap-3 text-sm">
-        <span className="min-w-0 flex-1 truncate" title={name}>
+        {/* Two lines below `sm` instead of an ellipsis: at 320 px the column is
+            too narrow for the longest labels and "Data-source overv…" is worse
+            than a second line. From `sm` up there is room for one line. */}
+        <span
+          className="line-clamp-2 min-w-0 flex-1 leading-snug sm:line-clamp-none sm:truncate"
+          title={name}
+        >
           {tableLabel(name)}
         </span>
         <span className="w-16 shrink-0 text-right tabular-nums">{formatBytes(totalBytes)}</span>

@@ -26,11 +26,15 @@ test('the header keeps only the update timestamp and opens the global summary po
   await trigger.click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('heading', { name: 'Global summary' })).toBeVisible()
-  await expect(dialog.getByText('Counting stations', { exact: true })).toBeVisible()
-  await expect(dialog.getByText('Channels', { exact: true })).toBeVisible()
-  await expect(dialog.getByText('Bikes / last day', { exact: true })).toBeVisible()
-  await expect(dialog.getByText('Updated', { exact: true })).toBeVisible()
-  await expect(dialog.getByText(headerTimestamp, { exact: true })).toBeVisible()
+  // Scope the fact labels to the definition list: the storage block below labels
+  // its rows by function and "Counting stations" / "Channels" are also table
+  // names there, so an unscoped text match resolves to two elements.
+  const facts = dialog.locator('dl').first()
+  await expect(facts.getByText('Counting stations', { exact: true })).toBeVisible()
+  await expect(facts.getByText('Channels', { exact: true })).toBeVisible()
+  await expect(facts.getByText('Bikes / last day', { exact: true })).toBeVisible()
+  await expect(facts.getByText('Updated', { exact: true })).toBeVisible()
+  await expect(facts.getByText(headerTimestamp, { exact: true })).toBeVisible()
 
   // Escape closes the popup.
   await page.keyboard.press('Escape')
