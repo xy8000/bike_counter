@@ -170,3 +170,11 @@ observed either.
 - A dedicated admin/rebuild endpoint for the rollups (the rebuild remains
   "truncate + reset `backfilled`", as before this change).
 - Regenerating `frontend/e2e/e2e-seed.sql`: V30 is applied by refinery on boot.
+
+## Operational note
+
+A rebuild is triggered by clearing `backfilled`, which re-runs this fill as part of the full backfill.
+The operator-facing procedure (statement, when a `TRUNCATE` of the derived tables is also required, and
+the verification queries) lives in the README under
+[Rebuilding the rollups](../README.md#rebuilding-the-rollups); the readiness cache that used to hide
+such a flip is fixed in plan 188.
