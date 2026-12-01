@@ -50,6 +50,10 @@ versions. No behaviour change is intended — the existing gates decide what sta
 6. **`postgres:18-alpine` is left alone**: it is a floating tag that already
    tracks the newest 18.x, and a major bump is a database migration decision, not
    a dependency refresh.
+7. **SonarCloud `docker:S8431` on those four `FROM …:tag@sha256:…` lines is
+   knowingly not addressed** (recorded in plan 191): the tag keeps the base
+   stream readable and the digest keeps the build reproducible, which is exactly
+   what this refresh asked for, so neither half is dropped.
 
 ## Verification
 

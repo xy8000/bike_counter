@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use postgres::types::ToSql;
@@ -66,7 +66,7 @@ impl ReadinessCache {
     /// TTL-bounded, so recovering it can never produce an unbounded stale answer —
     /// and nothing in the critical section can panic, so this branch is defensive.
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<(Instant, bool)>> {
-        self.entry.lock().unwrap_or_else(|error| error.into_inner())
+        self.entry.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

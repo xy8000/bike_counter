@@ -114,4 +114,25 @@ describe('DatabaseStorageSection', () => {
     // The database total is still reported, even without a table list.
     expect(screen.getByText('3.4 GB')).toBeInTheDocument()
   })
+
+  it('renders a 0 % share and a zero-width bar when the table total is NaN', async () => {
+    // JSON cannot carry NaN, so hand the parsed object to the component
+    // directly: the defensive branch must still hold if a non-finite number
+    // ever reaches `barWidth` (`NaN <= 0` is false, so `Number.isFinite` is
+    // what keeps `(bytes / NaN) * 100` from rendering `NaN%`).
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ ...STORAGE, table_size_bytes: Number.NaN }),
+      }),
+    )
+
+    render(<DatabaseStorageSection />)
+
+    const rows = await screen.findAllByRole('listitem')
+    expect(within(rows[0]).getByText('0 %')).toBeInTheDocument()
+    expect(rows[0].querySelector<HTMLElement>('[style]')?.style.width).toBe('0%')
+  })
 })
