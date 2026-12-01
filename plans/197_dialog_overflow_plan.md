@@ -1,7 +1,7 @@
 # 197 — Dialogs clip their content instead of shrinking it (#92)
 
 Status: implemented — audit, hardening of `VersionDialog`/`SearchDialog`, 320 px regression
-spec; `SettingsDialog` deferred to #89, `GlobalSummaryDialog` fixed in #91
+spec; `SettingsDialog` fixed in #89, `GlobalSummaryDialog` fixed in #91
 
 ## The defect
 
@@ -96,15 +96,14 @@ them) and `SettingsDialog.tsx` (#89 owns it).
 2. **search dialog** — opens the phone-width search trigger, waits for real result rows, asserts
    the dialog's overflow is 0 **and** the result list's own overflow is 0; repeats both after
    typing a filter (the “Clear filter” button makes the filter row its narrowest).
-3. **settings dialog** — `test.fixme`, body already written, pointing at #89. It is skipped today
-   by design: this branch must not encode a known failure as a red test in a file #89 owns. #89
-   flips `test.fixme` to `test` and deletes the comment.
+3. **settings dialog** — active since #89 fixed the label (`whitespace-nowrap` dropped, row
+   `min-w-0`); asserts `dialogOverflow(dialog) <= 0` at 320 px.
 
 Sensitivity check (done locally): injecting a `whitespace-nowrap` span into `VersionDialog`
 makes case 1 fail with `Expected: <= 0, Received: 124` — the assertion does catch the bug class.
 
 Local evidence, no Docker: the spec ran against the built SPA plus a mock `/api/bff/*` server in
-Chromium 320 × 760 — `2 passed, 1 skipped`. The Compose Playwright stack (`make test-playwright`)
+Chromium 320 × 760 — `2 passed, 1 skipped` before #89; all three pass after the fix. The Compose Playwright stack (`make test-playwright`)
 cannot run in this container (no Docker daemon); CI's `e2e.yml` is the real run.
 
 ## For #89 — exact change for `SettingsDialog.tsx`
@@ -135,5 +134,5 @@ label 156 px and wrapped over two lines. Then flip the `test.fixme` in
 - [x] `DialogContent` guard evaluated with numbers and rejected for a stated reason
 - [x] regression spec per dialog that compares `scrollWidth` with `clientWidth`, not bounding boxes
 - [x] `npx prettier --check src e2e`, `npx tsc -p tsconfig.json --noEmit`, per-file e2e `tsc`, `npm run test:unit`
-- [ ] `SettingsDialog` assertion live (after #89)
+- [x] `SettingsDialog` assertion live (fixed in #89)
 - [ ] merged

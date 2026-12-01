@@ -312,7 +312,7 @@ export function SettingsDialog({
           )}
         </div>
 
-        <div className="flex items-start gap-3 rounded-lg border p-3">
+        <div className="flex min-w-0 items-start gap-3 rounded-lg border p-3">
           <Switch
             id="exclude-new-stations"
             checked={excludeNewStations}
@@ -329,7 +329,7 @@ export function SettingsDialog({
             htmlFor="exclude-new-stations"
             className="min-w-0 cursor-pointer flex-col items-start gap-0.5 leading-snug"
           >
-            <span className="whitespace-nowrap">Exclude new stations from trends</span>
+            <span>Exclude new stations from trends</span>
             <span className="text-xs font-normal text-muted-foreground">
               Only include stations that were already open before the compared period, so stations
               added during the period cannot skew the trends.

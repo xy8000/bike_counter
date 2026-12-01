@@ -86,13 +86,11 @@ test.describe('dialogs fit a 320 px viewport', () => {
     expect(await innerOverflow(dialog, 'div.overflow-y-auto')).toBeLessThanOrEqual(0)
   })
 
-  // Deferred to #89, which owns `SettingsDialog.tsx`: its
-  // `span.whitespace-nowrap` ("Exclude new stations from trends",
-  // SettingsDialog.tsx:196) measures 234 px inside a 314 px flex row, so the
-  // dialog renders 340 px of content in its 286 px box. Dropping that class
-  // restores `scrollWidth == clientWidth == 286` (measured). Flip this
-  // `test.fixme` to `test` once #89 has landed.
-  test.fixme('the settings dialog does not overflow horizontally', async ({ page }) => {
+  // Regression guard for #92: the "Exclude new stations from trends" label used
+  // to be `whitespace-nowrap` (234 px inside a 314 px flex row), so the dialog
+  // rendered 340 px of content in its 286 px box. The label now wraps and the
+  // row can shrink (`min-w-0`), restoring `scrollWidth == clientWidth`.
+  test('the settings dialog does not overflow horizontally', async ({ page }) => {
     await openStationDetail(page)
 
     await page.getByRole('button', { name: 'Calculation settings' }).click()
