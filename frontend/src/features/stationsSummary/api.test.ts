@@ -23,6 +23,9 @@ describe('stationsSummary api', () => {
       const bounds = 'min_lat=51&min_lng=7&max_lat=52&max_lng=8'
       expect(fetchMock).toHaveBeenCalledWith(`/api/bff/stations/summary?${bounds}`)
       expect(page.image_url).toBe('/img/summary.png')
+      // The shell's coarsest native width reaches the page model (the dialog
+      // disables the finer levels from it); null when the API has none.
+      expect(page.resolution_seconds).toBe(86_400)
       // The card links are derived from the bounds, not from the response's
       // `_links` (which are informational only).
       expect(page._links.self).toBe(`/api/bff/stations/summary?${bounds}`)

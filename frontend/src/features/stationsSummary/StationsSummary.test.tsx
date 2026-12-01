@@ -45,10 +45,11 @@ function stationsForCount(count: number): SummaryStation[] {
   return [...DEFAULT_STATIONS, ...extra].slice(0, count)
 }
 
-function rawShell(stations: SummaryStation[]) {
+function rawShell(stations: SummaryStation[], resolutionSeconds: number | null = null) {
   return {
     image_url: '/img/summary.png',
     stations,
+    resolution_seconds: resolutionSeconds,
     last_update: '2026-01-02T12:00:00Z',
     _links: {
       self: { href: '/api/bff/stations/summary', templated: false },
@@ -139,6 +140,8 @@ interface ServerOptions {
   monthlyError?: boolean
   emptyGraphs?: boolean
   stationCount?: number
+  /** The coarsest native width the shell reports (null = unknown). */
+  resolutionSeconds?: number | null
   /** URLs (substring) that should never resolve (to hold the cards in loading). */
   pending?: string[]
 }
@@ -154,7 +157,7 @@ function makeServer(options: ServerOptions = {}) {
     // `/summary/…`, so the trailing `?` keeps the branches disjoint.
     if (url.startsWith('/api/bff/stations/summary?')) {
       if (options.shellError) return Promise.reject(new Error('shell failed'))
-      return Promise.resolve(ok(rawShell(stations)))
+      return Promise.resolve(ok(rawShell(stations, options.resolutionSeconds ?? null)))
     }
     // The BaseMap tiles-readiness probe: the archive is served so the summary
     // map mounts under jsdom.
@@ -363,6 +366,40 @@ describe('StationsSummary', () => {
         `/api/bff/stations/summary/graphs/year?${BASE_QUERY}&resolution=week`,
       ),
     )
+  })
+
+  it('disables the resolutions the selection cannot honour, from the shell width', async () => {
+    // The shell reports the coarsest native width across the listed stations
+    // (here daily), so the summary dialog behaves exactly like the detail one.
+    makeServer({ resolutionSeconds: 86_400 })
+    renderSummary(ENTRY)
+
+    await screen.findByText('Total bikes (all time)')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Calculation settings' }))
+    expect(await screen.findByText('Bike-Trends settings')).toBeInTheDocument()
+
+    expect(screen.getByRole('button', { name: '30 Min' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Hour' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Day' })).not.toBeDisabled()
+    expect(
+      screen.getByText('This source provides daily values, so finer resolutions are unavailable.'),
+    ).toBeInTheDocument()
+  })
+
+  it('keeps every resolution selectable when the shell reports no width', async () => {
+    makeServer({ resolutionSeconds: null })
+    renderSummary(ENTRY)
+
+    await screen.findByText('Total bikes (all time)')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Calculation settings' }))
+    expect(await screen.findByText('Bike-Trends settings')).toBeInTheDocument()
+
+    for (const label of ['30 Min', 'Hour', 'Day']) {
+      expect(screen.getByRole('button', { name: label })).not.toBeDisabled()
+    }
+    expect(screen.queryByText(/finer resolutions are unavailable/)).not.toBeInTheDocument()
   })
 
   it('appends the Bike-Trends flag to the card requests when the link carries it', async () => {

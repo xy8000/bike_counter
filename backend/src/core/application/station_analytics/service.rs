@@ -169,22 +169,15 @@ impl StationAnalyticsService {
             .collect())
     }
 
-    /// The summary shell's rendering list: every positioned station inside
-    /// `bounds` (disabled ones stay — the frontend grays them out) with its
-    /// channel count. The bounds filter is pushed down into the repository.
-    fn summary_stations_in_bounds(
-        &self,
-        bounds: GeoBounds,
-    ) -> Result<Vec<SummaryStation>, DomainError> {
-        let in_bounds = self.counting_station_repository.find_in_bounds(
-            bounds.min_latitude,
-            bounds.min_longitude,
-            bounds.max_latitude,
-            bounds.max_longitude,
-        )?;
-        let channels_by_station = self.channels_by_station(&in_bounds)?;
-        Ok(in_bounds
-            .into_iter()
+    /// The summary shell's rendering list: every positioned station the caller
+    /// already loaded (disabled ones stay — the frontend grays them out) with its
+    /// channel count.
+    fn summary_stations(
+        stations: &[CountingStation],
+        channels_by_station: &HashMap<uuid::Uuid, Vec<Channel>>,
+    ) -> Vec<SummaryStation> {
+        stations
+            .iter()
             .map(|station| {
                 let coordinates = station
                     .coordinates
@@ -199,7 +192,16 @@ impl StationAnalyticsService {
                         .map_or(0, |channels| channels.len()),
                 }
             })
-            .collect())
+            .collect()
+    }
+
+    /// The ids of every channel in a station→channels map.
+    fn channel_ids_of(channels_by_station: &HashMap<uuid::Uuid, Vec<Channel>>) -> Vec<ChannelId> {
+        channels_by_station
+            .values()
+            .flatten()
+            .map(|channel| ChannelId(channel.id.0))
+            .collect()
     }
 
     /// All channels of the given stations flattened to ids, plus the
@@ -706,8 +708,20 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
         bounds: GeoBounds,
         _now: DateTime<Utc>,
     ) -> Result<StationsSummaryPage, DomainError> {
+        // One station + channel read for the whole shell: the list and the
+        // coarsest native width (from the rollup-maintained bounds aggregate)
+        // both derive from it.
+        let in_bounds = self.counting_station_repository.find_in_bounds(
+            bounds.min_latitude,
+            bounds.min_longitude,
+            bounds.max_latitude,
+            bounds.max_longitude,
+        )?;
+        let channels_by_station = self.channels_by_station(&in_bounds)?;
         Ok(StationsSummaryPage {
-            stations: self.summary_stations_in_bounds(bounds)?,
+            stations: Self::summary_stations(&in_bounds, &channels_by_station),
+            resolution_seconds: self
+                .native_resolution_seconds(&Self::channel_ids_of(&channels_by_station))?,
             last_update: metrics::last_update(
                 self.job_repository.as_ref(),
                 self.data_source_repository.as_ref(),

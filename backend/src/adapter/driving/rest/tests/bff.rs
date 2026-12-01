@@ -530,6 +530,10 @@ async fn openapi_contains_bff_paths_schemas_and_tag() {
         schema_documents(&schemas["StationDetailPageDto"], "resolution_seconds"),
         "StationDetailPageDto should document the native resolution"
     );
+    assert!(
+        schema_documents(&schemas["StationsSummaryPageDto"], "resolution_seconds"),
+        "StationsSummaryPageDto should document the coarsest native resolution"
+    );
 
     // The paginated import history documents its offset/limit query parameters
     // and the page metadata in the response schema.
@@ -1319,6 +1323,35 @@ async fn bff_station_summary_returns_shell_and_card_sub_resources() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert!(body["monthly_totals"].is_array());
+}
+
+#[tokio::test]
+async fn bff_station_summary_shell_reports_the_coarsest_native_resolution() {
+    // Station A's channels are hourly and daily: the shell reports the coarser
+    // width, so the summary settings dialog disables what the data cannot honour.
+    let app = TestApp::with_station_analytics_service(analytics_with_resolutions(&[
+        (fixtures::CHANNEL_ID_A, 3600),
+        (fixtures::CHANNEL_ID_B, 86_400),
+    ]));
+    let (status, body) = app
+        .get_json(&format!("/api/bff/stations/summary{STATIONS_BBOX}"))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["resolution_seconds"], 86_400);
+}
+
+#[tokio::test]
+async fn bff_station_summary_shell_reports_a_null_resolution_when_unknown() {
+    // The sample fixture carries no bounds widths: the shell stays null and the
+    // dialog keeps every resolution selectable (today's behaviour).
+    let app = TestApp::new();
+    let (status, body) = app
+        .get_json(&format!("/api/bff/stations/summary{STATIONS_BBOX}"))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["resolution_seconds"].is_null());
 }
 
 #[tokio::test]

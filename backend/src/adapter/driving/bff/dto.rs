@@ -766,6 +766,11 @@ pub struct StationsSummaryPageDto {
     pub image_url: String,
     /// Every positioned station inside the bounds (disabled ones included).
     pub stations: Vec<SummaryStationDto>,
+    /// Coarsest native bucket width (seconds) across the listed stations (from
+    /// the rollup-maintained bounds aggregate), or null when unknown. The
+    /// settings dialog disables resolutions finer than this.
+    #[schema(example = 86400, nullable = true)]
+    pub resolution_seconds: Option<i64>,
     /// Timestamp of the most recent successful data-source update.
     pub last_update: Option<DateTime<Utc>>,
     #[serde(rename = "_links")]

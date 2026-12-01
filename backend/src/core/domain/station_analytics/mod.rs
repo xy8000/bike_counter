@@ -375,15 +375,21 @@ impl GraphResolution {
 // ---------------------------------------------------------------------------
 
 /// Everything the station-summary page **shell** needs to render its layout: the
-/// station list (for the map and the toggle) and the last successful update. The
-/// aggregated channel count / metrics / graphs are exclude-dependent, so they
-/// live in the per-card sub-resources instead.
+/// station list (for the map and the toggle), the coarsest native bucket width
+/// of those stations and the last successful update. The aggregated channel
+/// count / metrics / graphs are exclude-dependent, so they live in the per-card
+/// sub-resources instead.
 #[derive(Debug, Clone)]
 pub struct StationsSummaryPage {
     /// Every positioned station inside the requested bounds (including any the
     /// caller has disabled — the frontend grays those out and they are excluded
     /// from the aggregation).
     pub stations: Vec<SummaryStation>,
+    /// Coarsest native bucket width (seconds) across the shell's stations
+    /// (including the disabled ones: the shell is bounds-scoped, so it never
+    /// claims a finer width than any station it lists), or `None` when no
+    /// channel reports a width yet.
+    pub resolution_seconds: Option<i64>,
     /// Timestamp of the most recent successful data-source update.
     pub last_update: Option<DateTime<Utc>>,
 }

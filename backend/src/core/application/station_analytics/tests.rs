@@ -1662,19 +1662,51 @@ fn summary_now() -> DateTime<Utc> {
 /// Default fixture: A (id 1) + B (id 2) inside the bounds, C outside.
 fn default_summary_service(measurements: Vec<Measurement>) -> StationAnalyticsService {
     service(
-        vec![
-            station(STATION_1, "A", Some((51.96, 7.63))),
-            station(STATION_B, "B", Some((51.94, 7.6))),
-            station(STATION_C, "C", Some((50.0, 5.0))),
-        ],
-        vec![
-            channel(CHANNEL_A1, STATION_1, "a1"),
-            channel(CHANNEL_A2, STATION_1, "a2"),
-            channel(CHANNEL_B1, STATION_B, "b1"),
-            channel(CHANNEL_C1, STATION_C, "c1"),
-        ],
+        summary_fixture_stations(),
+        summary_fixture_channels(),
         measurements,
         vec![],
+    )
+}
+
+/// The stations of [`default_summary_service`]: A and B inside [`bounds`], C
+/// outside.
+fn summary_fixture_stations() -> Vec<CountingStation> {
+    vec![
+        station(STATION_1, "A", Some((51.96, 7.63))),
+        station(STATION_B, "B", Some((51.94, 7.6))),
+        station(STATION_C, "C", Some((50.0, 5.0))),
+    ]
+}
+
+/// The channels of [`default_summary_service`]: two on A, one each on B and C.
+fn summary_fixture_channels() -> Vec<Channel> {
+    vec![
+        channel(CHANNEL_A1, STATION_1, "a1"),
+        channel(CHANNEL_A2, STATION_1, "a2"),
+        channel(CHANNEL_B1, STATION_B, "b1"),
+        channel(CHANNEL_C1, STATION_C, "c1"),
+    ]
+}
+
+/// [`default_summary_service`] with the given per-channel native widths (as the
+/// rollup-maintained bounds aggregate would report them).
+fn summary_service_with_resolutions(
+    measurements: Vec<Measurement>,
+    resolutions: &[(u128, i64)],
+) -> StationAnalyticsService {
+    StationAnalyticsService::new(
+        Arc::new(MemoryCountingStationRepository {
+            stations: summary_fixture_stations(),
+        }),
+        Arc::new(MemoryChannelRepository {
+            channels: summary_fixture_channels(),
+        }),
+        Arc::new(MemoryMeasurementRepository::new(measurements).with_resolutions(resolutions)),
+        Arc::new(MemoryJobRepository { jobs: vec![] }),
+        Arc::new(MemoryDataSourceRepository {
+            data_sources: vec![],
+        }),
     )
 }
 
@@ -1734,6 +1766,44 @@ fn stations_summary_keeps_disabled_stations_in_the_list_but_excludes_them_from_a
         .stations_summary_overview(bounds(), &exclude, summary_now(), false)
         .unwrap();
     assert_eq!(overview.channel_count, 1, "only station B's channel");
+}
+
+#[test]
+fn stations_summary_page_reports_the_coarsest_native_resolution_across_the_selection() {
+    // A mixed selection: station A ingests hourly, station B daily. The shell
+    // reports the coarsest width, exactly the one the graphs clamp to.
+    let service = summary_service_with_resolutions(
+        vec![
+            measurement(CHANNEL_A1, 10, utc(2024, 1, 10, 12, 0, 0)),
+            measurement(CHANNEL_B1, 5, utc(2024, 1, 10, 13, 0, 0)),
+        ],
+        &[(CHANNEL_A1, 3600), (CHANNEL_B1, 86_400)],
+    );
+
+    let page = service
+        .stations_summary_page(bounds(), summary_now())
+        .unwrap();
+    assert_eq!(page.resolution_seconds, Some(86_400));
+
+    // A bounds window that only covers the hourly station narrows it back down.
+    let hourly_only = GeoBounds {
+        min_latitude: 51.95,
+        min_longitude: 7.61,
+        max_latitude: 52.0,
+        max_longitude: 7.8,
+    };
+    let page = service
+        .stations_summary_page(hourly_only, summary_now())
+        .unwrap();
+    assert_eq!(page.stations.len(), 1, "only station A lies inside");
+    assert_eq!(page.resolution_seconds, Some(3600));
+
+    // Without a rollup width the shell stays unknown: the dialog keeps every
+    // level selectable (today's behaviour).
+    let page = default_summary_service(Vec::new())
+        .stations_summary_page(bounds(), summary_now())
+        .unwrap();
+    assert_eq!(page.resolution_seconds, None);
 }
 
 #[test]
