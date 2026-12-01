@@ -11,10 +11,10 @@ use crate::adapter::driven::opendata_file_generator::OpendataFileGenerator;
 use crate::adapter::driven::postgres::{
     PostgresAssetRepository, PostgresChannelRepository, PostgresCountingStationRepository,
     PostgresDataSourceAnalyticsRepository, PostgresDataSourceRepository,
-    PostgresDatabaseStorageRepository, PostgresHealthCheck,
-    PostgresImportRunRepository, PostgresJobRepository, PostgresMeasurementRepository,
-    PostgresOpenDataFileRepository, PostgresOpenDataMeasurementReader,
-    PostgresPersistentStateRepository, PostgresProviderMessageRepository, create_pool_with,
+    PostgresDatabaseStorageRepository, PostgresHealthCheck, PostgresImportRunRepository,
+    PostgresJobRepository, PostgresMeasurementRepository, PostgresOpenDataFileRepository,
+    PostgresOpenDataMeasurementReader, PostgresPersistentStateRepository,
+    PostgresProviderMessageRepository, create_pool_with,
 };
 use crate::adapter::driven::provider_handles::ProviderHandles;
 use crate::adapter::driven::s3_asset_storage::{AssetStorageHealth, S3AssetStorage};

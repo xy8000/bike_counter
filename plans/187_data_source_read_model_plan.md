@@ -291,3 +291,23 @@ handlers.
   stays the single source of truth.
 - Regenerating `frontend/e2e/e2e-seed.sql`: V31 and V32 are applied by refinery
   on boot.
+
+## Ordering: which write wins
+
+`data_source_analytics` has two writers — the import job's `preload` and the on-demand fallback a page
+view triggers when no current row exists — and they can interleave. The upsert therefore carries two
+conditions:
+
+- `WHERE data_source_analytics.computed_at <= EXCLUDED.computed_at` — an older computation never
+  replaces a newer row, whichever arrives last;
+- `stale = EXCLUDED.stale OR (invalidated_at IS NOT NULL AND invalidated_at >= EXCLUDED.computed_at)` —
+  an invalidation (failed or cancelled import, V32) survives any write that was computed *before* it,
+  and is cleared only by a computation at least as new. The first version of this expression used `AND`,
+  which made the marker un-settable by any write carrying `stale = false`; the Postgres test
+  `an_older_fallback_does_not_clear_a_newer_invalidation` caught it in CI.
+
+Both comparisons mix clocks: `computed_at` comes from the application, `invalidated_at` from
+`now()` in Postgres. On one host that is the same clock; across hosts with skew the ordering can be off
+by that skew. Acceptable for an invalidation marker (the next import repairs the row), and stated here
+so nobody assumes it is a Lamport clock.
+

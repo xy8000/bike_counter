@@ -156,6 +156,10 @@ impl DataSourceAnalyticsSnapshotStore for PostgresDataSourceAnalyticsRepository 
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
                          $15, $16, $17, $18) \
                  ON CONFLICT (data_source_id) DO UPDATE SET \
+                  -- `stale` is sticky against a *newer* invalidation: a computation
+                  -- that finished before the last failed import must not clear the
+                  -- marker just because it arrives afterwards. Only a computation at
+                  -- least as new as the invalidation clears it.
                   station_count = EXCLUDED.station_count, \
                   channel_count = EXCLUDED.channel_count, \
                   first_data_at = EXCLUDED.first_data_at, \
@@ -173,8 +177,8 @@ impl DataSourceAnalyticsSnapshotStore for PostgresDataSourceAnalyticsRepository 
                   last_import_error_count = EXCLUDED.last_import_error_count, \
                   computed_at = EXCLUDED.computed_at, \
                   stale = EXCLUDED.stale \
-                      AND (data_source_analytics.invalidated_at IS NULL \
-                           OR EXCLUDED.computed_at > data_source_analytics.invalidated_at) \
+                      OR (data_source_analytics.invalidated_at IS NOT NULL \
+                          AND data_source_analytics.invalidated_at >= EXCLUDED.computed_at) \
                  WHERE data_source_analytics.computed_at <= EXCLUDED.computed_at",
                 &[
                     &snapshot.data_source_id.0,
