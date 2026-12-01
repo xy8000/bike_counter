@@ -30,6 +30,21 @@ use crate::core::domain::measurements::measurement::value_objects as measurement
 /// A bounding box around Münster that contains station A (51.9565, 7.6152).
 const STATIONS_BBOX: &str = "?min_lat=51.9&min_lng=7.5&max_lat=52.0&max_lng=7.8";
 
+/// The sample analytics service with the given per-channel native widths, as
+/// the rollup-maintained bounds aggregate would report them.
+fn analytics_with_resolutions(resolutions: &[(Uuid, i64)]) -> Arc<StationAnalyticsService> {
+    Arc::new(StationAnalyticsService::new(
+        Arc::new(fixtures::sample_counting_station_repository()),
+        Arc::new(fixtures::sample_channel_repository()),
+        Arc::new(MockMeasurementRepository {
+            measurements: vec![fixtures::measurement_a(), fixtures::measurement_b()],
+            channel_resolutions: resolutions.iter().copied().collect(),
+        }),
+        Arc::new(fixtures::sample_job_repository()),
+        Arc::new(MockDataSourceRepository::default()),
+    ))
+}
+
 // ---------------------------------------------------------------------------
 // Map markers: GET /api/bff/stations
 // ---------------------------------------------------------------------------
@@ -226,6 +241,7 @@ async fn bff_sidebar_stats_counts_bikes_on_the_last_day() {
         }),
         Arc::new(MockMeasurementRepository {
             measurements: vec![measurement],
+            channel_resolutions: Default::default(),
         }),
         Arc::new(crate::adapter::driving::rest::tests::fixtures::sample_job_repository()),
         Arc::new(MockDataSourceRepository::default()),
@@ -415,6 +431,20 @@ async fn bff_live_endpoints_are_not_stored() {
 // OpenAPI
 // ---------------------------------------------------------------------------
 
+/// Whether an OpenAPI schema documents `field`, either at the top level or
+/// inside a flattened composition (`#[serde(flatten)]` renders as `allOf`).
+fn schema_documents(schema: &serde_json::Value, field: &str) -> bool {
+    let in_properties = |node: &serde_json::Value| {
+        node["properties"]
+            .as_object()
+            .is_some_and(|properties| properties.contains_key(field))
+    };
+    in_properties(schema)
+        || schema["allOf"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(in_properties))
+}
+
 #[tokio::test]
 async fn openapi_contains_bff_paths_schemas_and_tag() {
     let app = TestApp::new();
@@ -486,6 +516,20 @@ async fn openapi_contains_bff_paths_schemas_and_tag() {
             "OpenAPI document should contain schema {schema}"
         );
     }
+
+    // The resolution affordance is part of the contract: the graphs payload
+    // documents what it actually bucketed by, and the detail shell its native
+    // width, so generated clients see both fields.
+    assert!(
+        schemas["PeriodGraphsDto"]["properties"]
+            .as_object()
+            .is_some_and(|properties| properties.contains_key("resolution")),
+        "PeriodGraphsDto should document its effective resolution"
+    );
+    assert!(
+        schema_documents(&schemas["StationDetailPageDto"], "resolution_seconds"),
+        "StationDetailPageDto should document the native resolution"
+    );
 
     // The paginated import history documents its offset/limit query parameters
     // and the page metadata in the response schema.
@@ -873,6 +917,100 @@ async fn bff_station_detail_graphs_returns_one_timeframe() {
 }
 
 #[tokio::test]
+async fn bff_station_detail_page_reports_the_coarsest_native_resolution() {
+    // Channels A1 (hourly) and A2 (daily): the station label uses the coarsest
+    // width, so the chart can never claim a finer bucket than the data supports.
+    let app = TestApp::with_station_analytics_service(analytics_with_resolutions(&[
+        (fixtures::CHANNEL_ID_A, 3600),
+        (fixtures::CHANNEL_ID_B, 86_400),
+    ]));
+    let (status, body) = app
+        .get_json(&format!(
+            "/api/bff/station-detail/{}",
+            fixtures::STATION_ID_A
+        ))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["resolution_seconds"], 86_400);
+}
+
+#[tokio::test]
+async fn bff_station_detail_page_reports_a_null_resolution_when_unknown() {
+    // The sample fixture carries no bounds widths: the field stays null and the
+    // UI keeps every resolution selectable (today's behaviour).
+    let app = TestApp::new();
+    let (status, body) = app
+        .get_json(&format!(
+            "/api/bff/station-detail/{}",
+            fixtures::STATION_ID_A
+        ))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["resolution_seconds"].is_null());
+}
+
+#[tokio::test]
+async fn bff_station_detail_graphs_reports_and_clamps_the_effective_resolution() {
+    let app = TestApp::with_station_analytics_service(analytics_with_resolutions(&[
+        (fixtures::CHANNEL_ID_A, 86_400),
+        (fixtures::CHANNEL_ID_B, 86_400),
+    ]));
+    let url = |resolution: &str| {
+        format!(
+            "/api/bff/station-detail/{}/graphs/week?as_of=2024-01-11T12:00:00Z&resolution={resolution}",
+            fixtures::STATION_ID_A
+        )
+    };
+
+    // A finer request is clamped to the native width instead of rejected: an old
+    // shared `resolution=30m` link still answers, at day buckets, and says so.
+    for requested in ["30m", "hour"] {
+        let (status, body) = app.get_json(&url(requested)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "requesting {requested} on a daily source must clamp, not fail"
+        );
+        assert_eq!(
+            body["resolution"], "day",
+            "the response must report the effective (clamped) width"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bff_station_detail_graphs_reports_the_requested_width_when_native_is_unknown() {
+    let app = TestApp::new();
+    let (status, body) = app
+        .get_json(&format!(
+            "/api/bff/station-detail/{}/graphs/week?as_of=2024-01-11T12:00:00Z&resolution=hour",
+            fixtures::STATION_ID_A
+        ))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    // No known native width -> no clamping, but the effective width is reported.
+    assert_eq!(body["resolution"], "hour");
+}
+
+#[tokio::test]
+async fn bff_station_detail_graphs_reports_the_timeframe_default_resolution() {
+    let app = TestApp::new();
+    let (status, body) = app
+        .get_json(&format!(
+            "/api/bff/station-detail/{}/graphs/week?as_of=2024-01-11T12:00:00Z",
+            fixtures::STATION_ID_A
+        ))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    // The week timeframe aggregates into 1-hour buckets by default.
+    assert_eq!(body["resolution"], "hour");
+}
+
+#[tokio::test]
 async fn bff_station_detail_graphs_rejects_unknown_timeframe() {
     let app = TestApp::new();
     let (status, body) = app
@@ -1171,6 +1309,9 @@ async fn bff_station_summary_returns_shell_and_card_sub_resources() {
             "graphs/week should contain '{field}'"
         );
     }
+    // The aggregate payload reports the width it bucketed by (week = hourly by
+    // default), so the summary label derives from the response.
+    assert_eq!(body["resolution"], "hour");
 
     // The monthly totals card.
     let (status, body) = app
@@ -1346,6 +1487,7 @@ async fn bff_station_summary_aggregates_per_station_data() {
         }),
         Arc::new(MockMeasurementRepository {
             measurements: vec![measurement],
+            channel_resolutions: Default::default(),
         }),
         Arc::new(crate::adapter::driving::rest::tests::fixtures::sample_job_repository()),
         Arc::new(MockDataSourceRepository::default()),

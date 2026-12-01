@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TrendSettingsProvider } from '../settings/TrendSettingsContext'
 import { StationDetail } from './StationDetail'
+import type { GranularityKey } from './timeframes'
 import type { MonthTotal, PeriodGraphs, StationOverviewStats } from './types'
 
 // The shared recharts mock eagerly JSON.stringify's every non-children prop.
@@ -39,6 +40,7 @@ function rawShell() {
     channel_count: 2,
     image_url: '/img/zoo.png',
     last_update: '2026-01-02T12:00:00Z',
+    resolution_seconds: 86400,
     channels: [
       { id: 'c1', name: 'North' },
       { id: 'c2', name: 'South' },
@@ -73,7 +75,7 @@ const OVERVIEW: StationOverviewStats = {
   ],
 }
 
-function graphs(): PeriodGraphs {
+function graphs(resolution: GranularityKey | null = 'hour'): PeriodGraphs {
   return {
     current: [
       { start: '2024-01-01T12:00:00.000Z', total: 5 },
@@ -99,6 +101,7 @@ function graphs(): PeriodGraphs {
         hourly_previous: [],
       },
     ],
+    resolution,
     is_new: false,
   }
 }
@@ -115,6 +118,8 @@ interface ServerOptions {
   monthlyError?: boolean
   /** When set, the graphs card reports the station opened during the period. */
   graphsNew?: boolean
+  /** When set, the API reports this effective resolution (a clamped width). */
+  graphsResolution?: GranularityKey
 }
 
 function makeServer(options: ServerOptions = {}) {
@@ -124,6 +129,7 @@ function makeServer(options: ServerOptions = {}) {
     graphsError: options.graphsError ?? false,
     monthlyError: options.monthlyError ?? false,
     graphsNew: options.graphsNew ?? false,
+    graphsResolution: options.graphsResolution,
   }
   const mock = vi.fn((input: unknown): Promise<Response> => {
     const url = String(input)
@@ -148,7 +154,7 @@ function makeServer(options: ServerOptions = {}) {
     }
     if (url.includes('/graphs/')) {
       if (state.graphsError) return Promise.reject(new Error('graphs failed'))
-      const payload = graphs()
+      const payload = graphs(state.graphsResolution)
       return Promise.resolve(ok(state.graphsNew ? { ...payload, is_new: true } : payload))
     }
     if (url.includes('/monthly')) {
@@ -258,6 +264,17 @@ describe('StationDetail', () => {
     expect(server.mock).toHaveBeenCalledWith(OVERVIEW_URL)
     expect(server.mock).toHaveBeenCalledWith(`${GRAPHS_WEEK_URL}?resolution=hour`)
     expect(server.mock).toHaveBeenCalledWith(MONTHLY_URL)
+  })
+
+  it('labels the chart from the response resolution and hints when it was clamped', async () => {
+    makeServer({ graphsResolution: 'day' })
+    renderPage(['/stations/s1?timeframe=week'])
+
+    // The requested level is the week default (hourly), but the API clamped it
+    // to the source's daily width: subtitle + hint describe what was drawn.
+    const labels = await screen.findAllByText('1-day buckets · source provides daily values')
+    expect(labels.length).toBeGreaterThan(0)
+    expect(screen.queryByText('1-hour buckets', { exact: true })).not.toBeInTheDocument()
   })
 
   it('shows the stats error text when the graphs sub-resource fails', async () => {

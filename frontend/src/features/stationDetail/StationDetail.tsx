@@ -9,7 +9,12 @@ import { TimeframeSettingsControls } from '../settings/TimeframeSettingsControls
 import { useTimeframeSettings } from '../settings/useTimeframeSettings'
 import type { ChannelRef, PeriodGraphs, StationDetailPage } from './types'
 import { resolutionGranularity } from './resolution'
-import { alignSeries, timeframeSeries, type TimeframeConfig } from './timeframes'
+import {
+  alignSeries,
+  timeframeSeries,
+  withResolutionHint,
+  type TimeframeConfig,
+} from './timeframes'
 import { ChannelPie } from './ChannelPie'
 import { DetailMap } from './DetailMap'
 import type { HourRadarSeries } from './HourRadar'
@@ -180,11 +185,12 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
   // individual range builds its own link (from/to appended to the `graphs_day`
   // base) and derives its config (labels/axis) from the selected range. The
   // resolution level maps to a concrete granularity per timeframe/range, which
-  // drives both the chart config and the `resolution` query token on the link.
-  // Compare is disabled for a custom range.
-  const granularity = resolutionGranularity(resolution, timeframe, from, to)
-  const cfg = timeframeConfig(isIndividual, timeframe, from, to, granularity)
-  const graphLink = graphsLink(page._links, isIndividual, timeframe, from, to, granularity)
+  // drives the `resolution` query token on the link. The chart label is then
+  // taken from the RESPONSE's effective resolution (the API clamps a request
+  // finer than the source to the source's native width), never from the level
+  // alone. Compare is disabled for a custom range.
+  const requestedGranularity = resolutionGranularity(resolution, timeframe, from, to)
+  const graphLink = graphsLink(page._links, isIndividual, timeframe, from, to, requestedGranularity)
   const comparePrevious = compare && !isIndividual
 
   // Each stats card fetches its own sub-resource through the shell's links
@@ -196,6 +202,12 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
   )
   const { data: graphs, error: graphsError } = useStationGraphs(graphLink, excludeNewStations)
   const { data: monthly, error: monthlyError } = useStationMonthly(page._links.monthly)
+
+  const cfg = withResolutionHint(
+    timeframeConfig(isIndividual, timeframe, from, to, graphs?.resolution ?? requestedGranularity),
+    requestedGranularity,
+    graphs?.resolution,
+  )
 
   const period = graphs
   // Overlap anchor: the start of the current period (or the previous period when
@@ -252,7 +264,10 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
       <section className="mt-8">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold">Detailed statistics</h2>
-          <TimeframeSettingsControls settings={settings} />
+          <TimeframeSettingsControls
+            settings={settings}
+            nativeResolutionSeconds={page.resolution_seconds}
+          />
         </div>
 
         {/* Bike-Trends: with the setting on, a station opened during the period

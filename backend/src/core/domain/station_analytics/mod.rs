@@ -140,6 +140,11 @@ pub struct StationDetailPage {
     pub station: CountingStation,
     pub channels: Vec<Channel>,
     pub last_update: Option<DateTime<Utc>>,
+    /// The coarsest native bucket width (seconds) across the station's channels,
+    /// read from the rollup-maintained bounds aggregate. `None` when the width is
+    /// unknown: the UI then offers every resolution and says nothing about the
+    /// source's granularity.
+    pub resolution_seconds: Option<i64>,
 }
 
 /// The overview card of the detail page: the all-time total and the four trend
@@ -177,6 +182,12 @@ pub struct PeriodGraphs {
     pub channel_pie: Vec<ChannelTotal>,
     /// One series per channel for the time-series graphs (nerd stats).
     pub per_channel: Vec<PerChannelSeries>,
+    /// The bucket resolution the series were actually aggregated into (the
+    /// requested/derived width clamped to the data's native width). `None` when
+    /// the effective width has no selectable token (e.g. the 5-minute default of
+    /// the day timeframe). The UI labels the chart from this, not from the
+    /// requested level.
+    pub resolution: Option<GraphResolution>,
     /// True (detail page, Bike-Trends setting on) when the station does **not**
     /// have measurements covering the whole current and previous window of this
     /// timeframe, i.e. it is "new" and the previous-period comparison is not
@@ -300,6 +311,63 @@ impl GraphResolution {
             GraphResolution::Quarter => BucketGranularity::Quarter,
         }
     }
+
+    /// The selectable token equivalent of an effective bucket granularity.
+    /// Fixed widths without a token — the 5-minute default of the day timeframe,
+    /// or a native width between two token widths — map to `None`, so the API
+    /// reports "unknown" instead of inventing precision.
+    pub fn from_bucket_granularity(granularity: BucketGranularity) -> Option<GraphResolution> {
+        match granularity {
+            BucketGranularity::Fixed { seconds } if seconds == 15 * 60 => {
+                Some(GraphResolution::FifteenMinutes)
+            }
+            BucketGranularity::Fixed { seconds } if seconds == 30 * 60 => {
+                Some(GraphResolution::ThirtyMinutes)
+            }
+            BucketGranularity::Fixed { seconds } if seconds == 60 * 60 => {
+                Some(GraphResolution::Hour)
+            }
+            BucketGranularity::Fixed { seconds } if seconds == 24 * 60 * 60 => {
+                Some(GraphResolution::Day)
+            }
+            BucketGranularity::Fixed { .. } => None,
+            BucketGranularity::Day => Some(GraphResolution::Day),
+            BucketGranularity::Week => Some(GraphResolution::Week),
+            BucketGranularity::Month => Some(GraphResolution::Month),
+            BucketGranularity::Quarter => Some(GraphResolution::Quarter),
+        }
+    }
+
+    /// The narrowest selectable resolution that is at least `seconds` wide.
+    ///
+    /// This is the width a source with a native width of `seconds` is served at
+    /// when a finer level is requested: a 1-day source cannot produce hourly
+    /// halves of a day, so it is aggregated into day buckets. Widths finer than
+    /// every token (5- and 10-minute sources) map to `FifteenMinutes`; they are
+    /// never clamped *from* a coarser selection because the clamp only widens.
+    pub fn at_least(seconds: i64) -> GraphResolution {
+        const SECONDS_PER_15_MINUTES: i64 = 15 * 60;
+        const SECONDS_PER_30_MINUTES: i64 = 30 * 60;
+        const SECONDS_PER_HOUR: i64 = 60 * 60;
+        const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
+        const SECONDS_PER_WEEK: i64 = 7 * SECONDS_PER_DAY;
+        const SECONDS_PER_MONTH: i64 = 31 * SECONDS_PER_DAY;
+        if seconds <= SECONDS_PER_15_MINUTES {
+            GraphResolution::FifteenMinutes
+        } else if seconds <= SECONDS_PER_30_MINUTES {
+            GraphResolution::ThirtyMinutes
+        } else if seconds <= SECONDS_PER_HOUR {
+            GraphResolution::Hour
+        } else if seconds <= SECONDS_PER_DAY {
+            GraphResolution::Day
+        } else if seconds <= SECONDS_PER_WEEK {
+            GraphResolution::Week
+        } else if seconds <= SECONDS_PER_MONTH {
+            GraphResolution::Month
+        } else {
+            GraphResolution::Quarter
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -369,6 +437,29 @@ pub struct SummaryPeriodGraphs {
     pub station_pie: Vec<StationTotal>,
     /// One series per station for the time-series graphs (nerd stats).
     pub per_station: Vec<PerStationSeries>,
+    /// The bucket resolution the aggregate series were actually aggregated into
+    /// (the requested/derived width clamped to the coarsest native width across
+    /// the included stations). The summary label derives from this.
+    pub resolution: Option<GraphResolution>,
+}
+
+impl SummaryPeriodGraphs {
+    /// The payload for a selection without any station: every series empty and
+    /// no effective resolution. Exists so the two "no station in bounds" paths
+    /// do not spell the ten-field literal out twice.
+    pub fn empty() -> Self {
+        Self {
+            current: Vec::new(),
+            previous: Vec::new(),
+            weekday_radar: Vec::new(),
+            weekday_radar_previous: Vec::new(),
+            hourly: Vec::new(),
+            hourly_previous: Vec::new(),
+            station_pie: Vec::new(),
+            per_station: Vec::new(),
+            resolution: None,
+        }
+    }
 }
 
 /// One station's share over a window (pie chart).
@@ -465,8 +556,6 @@ mod tests {
 
     #[test]
     fn graph_resolution_maps_to_the_repository_bucket_granularity() {
-        use crate::core::domain::measurements::repository_port::BucketGranularity;
-
         let check = |resolution: GraphResolution, expected: BucketGranularity| {
             assert_eq!(resolution.to_bucket_granularity(), expected);
         };
@@ -522,5 +611,50 @@ mod tests {
             max_longitude: 7.0,
         };
         assert!(!inverted_lng.is_valid());
+    }
+
+    #[test]
+    fn graph_resolution_from_bucket_granularity_round_trips_every_token() {
+        for resolution in GraphResolution::ALL {
+            assert_eq!(
+                GraphResolution::from_bucket_granularity(resolution.to_bucket_granularity()),
+                Some(resolution),
+                "{} should round-trip through its bucket granularity",
+                resolution.as_str()
+            );
+        }
+        // The 5-minute default of the day timeframe has no selectable token.
+        assert_eq!(
+            GraphResolution::from_bucket_granularity(BucketGranularity::Fixed { seconds: 300 }),
+            None
+        );
+    }
+
+    #[test]
+    fn graph_resolution_at_least_picks_the_narrowest_covering_width() {
+        assert_eq!(
+            GraphResolution::at_least(300),
+            GraphResolution::FifteenMinutes
+        );
+        assert_eq!(
+            GraphResolution::at_least(15 * 60),
+            GraphResolution::FifteenMinutes
+        );
+        assert_eq!(
+            GraphResolution::at_least(20 * 60),
+            GraphResolution::ThirtyMinutes
+        );
+        assert_eq!(GraphResolution::at_least(3600), GraphResolution::Hour);
+        assert_eq!(GraphResolution::at_least(2 * 3600), GraphResolution::Day);
+        assert_eq!(GraphResolution::at_least(86_400), GraphResolution::Day);
+        assert_eq!(GraphResolution::at_least(2 * 86_400), GraphResolution::Week);
+        assert_eq!(
+            GraphResolution::at_least(14 * 86_400),
+            GraphResolution::Month
+        );
+        assert_eq!(
+            GraphResolution::at_least(400 * 86_400),
+            GraphResolution::Quarter
+        );
     }
 }

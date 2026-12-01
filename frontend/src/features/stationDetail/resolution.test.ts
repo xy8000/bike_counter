@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_RESOLUTION,
   isResolutionLevel,
+  nativeResolutionNote,
   resolutionGranularity,
+  resolutionOptionViews,
   resolutionOptions,
   withResolutionParam,
 } from './resolution'
@@ -145,5 +147,43 @@ describe('resolutionGranularity across selections', () => {
     expect(resolutionGranularity('ultra' as never, 'individual', '2024-01-01', '2024-12-31')).toBe(
       'week',
     )
+  })
+})
+
+describe('resolutionOptionViews', () => {
+  it('disables the levels finer than the source but keeps them visible', () => {
+    const views = resolutionOptionViews('week', null, null, 86_400)
+    // The three levels are still offered (never hidden) ...
+    expect(views.map((view) => view.label)).toEqual(['30 Min', 'Hour', 'Day'])
+    // ... but only the level the source can produce stays selectable.
+    expect(views.map((view) => view.disabled)).toEqual([true, true, false])
+  })
+
+  it('disables only the sub-native levels for an hourly source', () => {
+    const views = resolutionOptionViews('week', null, null, 3600)
+    expect(views.map((view) => view.disabled)).toEqual([true, false, false])
+  })
+
+  it('disables nothing when the native resolution is unknown', () => {
+    for (const native of [null, undefined]) {
+      const views = resolutionOptionViews('year', null, null, native)
+      expect(views.every((view) => !view.disabled)).toBe(true)
+    }
+  })
+})
+
+describe('nativeResolutionNote', () => {
+  it('describes the source granularity in readable words', () => {
+    expect(nativeResolutionNote(86_400)).toBe(
+      'This source provides daily values, so finer resolutions are unavailable.',
+    )
+    expect(nativeResolutionNote(3600)).toBe(
+      'This source provides hourly values, so finer resolutions are unavailable.',
+    )
+  })
+
+  it('is null when every level is available', () => {
+    expect(nativeResolutionNote(null)).toBeNull()
+    expect(nativeResolutionNote(300)).toBeNull()
   })
 })

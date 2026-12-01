@@ -23,11 +23,19 @@ function makeSettings(overrides: Partial<TimeframeSettingsValue> = {}): Timefram
   }
 }
 
-function renderDialog(settings: TimeframeSettingsValue) {
+function renderDialog(
+  settings: TimeframeSettingsValue,
+  nativeResolutionSeconds: number | null = null,
+) {
   const onOpenChange = vi.fn()
   render(
     <TrendSettingsProvider>
-      <SettingsDialog open onOpenChange={onOpenChange} settings={settings} />
+      <SettingsDialog
+        open
+        onOpenChange={onOpenChange}
+        settings={settings}
+        nativeResolutionSeconds={nativeResolutionSeconds}
+      />
     </TrendSettingsProvider>,
   )
   return { onOpenChange }
@@ -112,6 +120,36 @@ describe('SettingsDialog', () => {
 
     fireEvent.click(day)
     expect(settings.setResolution).toHaveBeenCalledWith('low')
+  })
+
+  it('disables the resolutions finer than the source and explains why', () => {
+    renderDialog(makeSettings({ timeframe: 'week' }), 86_400)
+
+    // The finer levels stay visible but cannot be selected ...
+    expect(screen.getByRole('button', { name: '30 Min' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Hour' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Day' })).not.toBeDisabled()
+    // ... and the dialog explains what the source actually provides.
+    expect(
+      screen.getByText('This source provides daily values, so finer resolutions are unavailable.'),
+    ).toBeInTheDocument()
+  })
+
+  it('keeps every resolution selectable when the source width is unknown', () => {
+    renderDialog(makeSettings({ timeframe: 'week' }), null)
+
+    expect(screen.getByRole('button', { name: '30 Min' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Hour' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Day' })).not.toBeDisabled()
+    expect(screen.queryByText(/finer resolutions are unavailable/)).not.toBeInTheDocument()
+  })
+
+  it('does not select a disabled level when it is clicked', () => {
+    const settings = makeSettings({ timeframe: 'week' })
+    renderDialog(settings, 86_400)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hour' }))
+    expect(settings.setResolution).not.toHaveBeenCalled()
   })
 
   it('toggles the compare checkbox for a fixed timeframe', () => {

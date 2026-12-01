@@ -9,7 +9,12 @@ import type { HourRadarSeries } from '../stationDetail/HourRadar'
 import { SharePie, type ShareSlice } from '../stationDetail/SharePie'
 import type { BarSeries } from '../stationDetail/TimeSeriesBarChart'
 import { resolutionGranularity } from '../stationDetail/resolution'
-import { alignSeries, timeframeSeries, type TimeframeConfig } from '../stationDetail/timeframes'
+import {
+  alignSeries,
+  timeframeSeries,
+  withResolutionHint,
+  type TimeframeConfig,
+} from '../stationDetail/timeframes'
 import type { RadarSeries } from '../stationDetail/WeekdayRadar'
 import {
   graphsLink,
@@ -243,12 +248,13 @@ function SummaryContent({
   // The fixed timeframes use their HATEOAS link and static config; the
   // individual range builds its own link (from/to appended to the `graphs_day`
   // base) and derives its config from the selected range. The resolution level
-  // maps to a concrete granularity per timeframe/range, which drives both the
-  // chart config and the `resolution` query token on the link. Compare is
-  // disabled for a custom range.
-  const granularity = resolutionGranularity(resolution, timeframe, from, to)
-  const cfg = timeframeConfig(isIndividual, timeframe, from, to, granularity)
-  const graphLink = graphsLink(page._links, isIndividual, timeframe, from, to, granularity)
+  // maps to a concrete granularity per timeframe/range, which drives the
+  // `resolution` query token on the link. The summary label is derived from the
+  // RESPONSE's effective resolution (the coarsest native width across the
+  // selected stations), never from the requested level. Compare is disabled for
+  // a custom range.
+  const requestedGranularity = resolutionGranularity(resolution, timeframe, from, to)
+  const graphLink = graphsLink(page._links, isIndividual, timeframe, from, to, requestedGranularity)
   const comparePrevious = compare && !isIndividual
 
   const { overview, error: overviewError } = useStationsSummaryOverview(
@@ -265,6 +271,12 @@ function SummaryContent({
     page._links.monthly,
     disabledList,
     excludeNewStations,
+  )
+
+  const cfg = withResolutionHint(
+    timeframeConfig(isIndividual, timeframe, from, to, graphs?.resolution ?? requestedGranularity),
+    requestedGranularity,
+    graphs?.resolution,
   )
 
   const period = graphs

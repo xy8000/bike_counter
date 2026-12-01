@@ -27,10 +27,10 @@ use crate::adapter::driving::bff::dto::{
     BffDataSourceImportsDto, BffDataSourceImportsQueryParams, BffDataSourceListDto,
     BffDataSourceListItemDto, BffStationQueryParams, BffStationSummaryQueryParams, ChannelRefDto,
     GlobalSummaryDto, GlobalSummaryQueryParams, MonthlyTotalsDto, PeriodGraphsDto, SidebarShellDto,
-    SidebarStationDto, SidebarStatsDto, StationDetailPageDto, StationMapDto, StationMapListDto,
-    StationOverviewDto, StationOverviewStatsDto, StationSearchDto, StationStatusDto,
-    StationSummaryDto, StationsSummaryOverviewDto, StationsSummaryPageDto, SummaryPeriodGraphsDto,
-    VersionDto,
+    SidebarStationDto, SidebarStatsDto, StationDetailPageDto, StationIdentityDto, StationMapDto,
+    StationMapListDto, StationOverviewDto, StationOverviewStatsDto, StationSearchDto,
+    StationStatusDto, StationSummaryDto, StationsSummaryOverviewDto, StationsSummaryPageDto,
+    SummaryPeriodGraphsDto, VersionDto,
 };
 use crate::adapter::driving::rest::dto::{ErrorResponseDto, LinkDto};
 use crate::adapter::driving::rest::handlers::{AppState, blocking, map_domain_error};
@@ -539,14 +539,13 @@ pub async fn get_bff_station_detail_page(
         .collect();
 
     let dto = StationDetailPageDto {
-        id: page.station.id.0,
-        name: page.station.name.0,
-        description: page.station.description.0,
-        latitude: page.station.coordinates.map(|c| c.latitude),
-        longitude: page.station.coordinates.map(|c| c.longitude),
-        channel_count: page.channels.len(),
-        image_url,
-        last_update: page.last_update,
+        station: station_identity(
+            &page.station,
+            page.channels.len(),
+            image_url,
+            page.last_update,
+        ),
+        resolution_seconds: page.resolution_seconds,
         channels,
         links: detail_page_links(id, now),
     };
@@ -765,6 +764,28 @@ pub async fn get_bff_version() -> Json<VersionDto> {
     })
 }
 
+/// Builds the identity block the two station "shell" payloads share
+/// ([`StationIdentityDto`]): the raw station fields plus the channel count, the
+/// image URL and the last successful update. Both handlers used to spell the
+/// eight-field literal out twice.
+fn station_identity(
+    station: &CountingStation,
+    channel_count: usize,
+    image_url: String,
+    last_update: Option<DateTime<Utc>>,
+) -> StationIdentityDto {
+    StationIdentityDto {
+        id: station.id.0,
+        name: station.name.0.clone(),
+        description: station.description.0.clone(),
+        latitude: station.coordinates.map(|coordinates| coordinates.latitude),
+        longitude: station.coordinates.map(|coordinates| coordinates.longitude),
+        channel_count,
+        image_url,
+        last_update,
+    }
+}
+
 /// The **page-shaped** overview payload for one counting station: everything the
 /// overview panel needs to render, and only that page. The image URL is resolved
 /// from the station's linked asset (falling back to the built-in default).
@@ -807,14 +828,12 @@ pub async fn get_bff_station_overview(
         LinkDto::new(format!("/api/bff/station-overview/{id}/stats")),
     );
     let dto = StationOverviewDto {
-        id: overview.station.id.0,
-        name: overview.station.name.0,
-        description: overview.station.description.0,
-        latitude: overview.station.coordinates.map(|c| c.latitude),
-        longitude: overview.station.coordinates.map(|c| c.longitude),
-        channel_count: overview.channel_count,
-        image_url,
-        last_update: overview.last_update,
+        station: station_identity(
+            &overview.station,
+            overview.channel_count,
+            image_url,
+            overview.last_update,
+        ),
         detail_url: format!("/stations/{}", overview.station.id.0),
         links,
     };

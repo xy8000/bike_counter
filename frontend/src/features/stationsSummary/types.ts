@@ -1,5 +1,6 @@
 /// Types for the station-summary page (BFF `stations/summary`).
 import type { StationOverviewMetric } from '../stationOverview/types'
+import type { GranularityKey } from '../stationDetail/timeframes'
 import type {
   FixedTimeframe,
   HourTotal,
@@ -47,6 +48,11 @@ export interface SummaryPeriodGraphs {
   hourly_previous: HourTotal[]
   station_pie: StationTotal[]
   per_station: PerStationSeries[]
+  /// The bucket resolution the aggregate series were actually aggregated into
+  /// (the requested width clamped to the coarsest native width across the
+  /// selected stations); null when the width has no token. The summary label
+  /// derives from this.
+  resolution: GranularityKey | null
 }
 
 /// The HATEOAS links of the summary page shell: one URL per stats card. The
