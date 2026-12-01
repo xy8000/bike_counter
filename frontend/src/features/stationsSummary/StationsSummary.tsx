@@ -337,7 +337,10 @@ function SummaryContent({
       <section className="mt-8">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold">Detailed statistics</h2>
-          <TimeframeSettingsControls settings={settings} />
+          <TimeframeSettingsControls
+            settings={settings}
+            nativeResolutionSeconds={page.resolution_seconds}
+          />
         </div>
 
         {statisticsBody(period, graphsError, cfg, mainSeries, comparePrevious)}

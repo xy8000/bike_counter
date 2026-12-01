@@ -135,6 +135,27 @@ describe('SettingsDialog', () => {
     ).toBeInTheDocument()
   })
 
+  it('disables the finer levels for a mixed summary selection, keeping the persisted level', () => {
+    // The summary page feeds the coarsest width across the selected stations —
+    // here a daily station next to hourly ones. Only hourly is impossible, so
+    // the better levels stay usable while the persisted (finer) level is still
+    // shown as the current one; it simply cannot be re-selected.
+    const settings = makeSettings({ timeframe: 'last_30_days', resolution: 'high' })
+    renderDialog(settings, 86_400)
+
+    const hour = screen.getByRole('button', { name: 'Hour' })
+    expect(hour).toBeDisabled()
+    expect(hour).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Day' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Week' })).not.toBeDisabled()
+    expect(
+      screen.getByText('This source provides daily values, so finer resolutions are unavailable.'),
+    ).toBeInTheDocument()
+
+    fireEvent.click(hour)
+    expect(settings.setResolution).not.toHaveBeenCalled()
+  })
+
   it('keeps every resolution selectable when the source width is unknown', () => {
     renderDialog(makeSettings({ timeframe: 'week' }), null)
 

@@ -79,12 +79,17 @@ export const GRAPH_LINK_KEYS: Record<FixedTimeframe, keyof StationsSummaryLinks>
 }
 
 /// The page-shell payload of the summary page: the fallback image, the station
-/// list (for the map + toggle) and the last update, plus the `_links` to each
-/// stats card. The aggregated stats live in the cards because they depend on the
-/// `exclude` set.
+/// list (for the map + toggle), the coarsest native bucket width of those
+/// stations and the last update, plus the `_links` to each stats card. The
+/// aggregated stats live in the cards because they depend on the `exclude` set.
 export interface StationsSummaryPage {
   image_url: string
   stations: SummaryStation[]
+  /// Coarsest native bucket width (seconds) across the listed stations, or null
+  /// when unknown. The settings dialog disables the finer resolutions with it,
+  /// exactly like the detail page. The shell is bounds-scoped, so excluding a
+  /// coarser station keeps the control conservative until the shell reloads.
+  resolution_seconds: number | null
   last_update: string | null
   _links: StationsSummaryLinks
 }

@@ -986,6 +986,7 @@ pub async fn get_bff_stations_summary_page(
     let dto = StationsSummaryPageDto {
         image_url: format!("/api/bff/assets/{}/content", image_asset.id.0),
         stations: page.stations.into_iter().map(Into::into).collect(),
+        resolution_seconds: page.resolution_seconds,
         last_update: page.last_update,
         links: summary_page_links(bounds, now),
     };

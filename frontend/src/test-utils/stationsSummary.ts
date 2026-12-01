@@ -11,10 +11,11 @@ export const OTHER_SUMMARY_BOUNDS: Bounds = { min_lat: 52, min_lng: 8, max_lat: 
 
 /// The raw summary shell payload as the BFF serves it: each `_links` value is a
 /// `LinkDto` (`{ href, templated }`) that the api layer unwraps to a bare href.
-export function rawSummaryPage() {
+export function rawSummaryPage(resolutionSeconds: number | null = 86_400) {
   return {
     image_url: '/img/summary.png',
     stations: [],
+    resolution_seconds: resolutionSeconds,
     last_update: null,
     _links: {
       self: { href: '/api/bff/stations/summary', templated: false },
