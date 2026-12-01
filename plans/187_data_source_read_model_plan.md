@@ -1,6 +1,6 @@
 # 187 - Data-source read model: compute the aggregates after the import, not per request
 
-Status: implemented
+Status: merged as `1f6a8cf` (#82)
 
 ## Problem
 

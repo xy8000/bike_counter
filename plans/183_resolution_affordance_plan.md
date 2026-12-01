@@ -1,6 +1,6 @@
 # 183 - Resolution affordance: label the buckets the data actually has
 
-Status: implemented
+Status: merged as `f9ee258` (#74)
 
 ## Problem
 

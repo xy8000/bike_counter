@@ -1,6 +1,6 @@
 # 189 — Document the rollup rebuild procedure
 
-Status: implemented
+Status: merged as `6310204` (#80)
 
 ## Problem
 

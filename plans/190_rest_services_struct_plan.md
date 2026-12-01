@@ -1,6 +1,6 @@
 # 190 — Bundle the REST adapter's collaborators into `RestServices`
 
-Status: implemented
+Status: merged as `9f93194` (#85)
 
 ## Problem
 

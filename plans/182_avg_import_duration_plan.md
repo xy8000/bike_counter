@@ -1,6 +1,6 @@
 # 182 - Average import duration counts only successful runs
 
-Status: implemented
+Status: merged as `e3260bf` (#71)
 
 ## Problem
 
