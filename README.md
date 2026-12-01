@@ -242,9 +242,9 @@ Two dials, both optional in `config.toml`:
 
 The hourly and daily tables (`measurement_hourly`, `measurement_daily`) and the per-channel
 `measurement_channel_bounds` aggregate are maintained by the `measurement_rollup` job. While
-`measurement_rollup_state.backfilled` is `FALSE` the analytics read `measurements` directly — slower,
-always correct — and the job rebuilds the rollups from scratch; when it finishes it flips the flag and
-the analytics switch to the rollups.
+`measurement_rollup_state.backfilled` is `FALSE` the analytics read `measurements` directly (slower,
+correct) and the job recomputes the rollups; when a full backfill completes it flips the flag and the
+analytics switch to the rollups.
 
 **Trigger a rebuild** by clearing the flag:
 
@@ -252,49 +252,103 @@ the analytics switch to the rollups.
 UPDATE measurement_rollup_state SET backfilled = FALSE WHERE id = 1;
 ```
 
-That is the whole procedure. The job runs every 15 minutes by default (`measurement_rollup_cron`), so
-the rebuild starts on the next tick. A run that is already active ends first (`jobs` + `job_locks`),
-and a failed or cancelled backfill leaves the flag `false`, so the next tick retries. The read path
-falls back to `measurements` as soon as the flag is observed — within the readiness cache's 5 s
-window, no restart required ([plan 188](plans/188_rollup_readiness_freshness_plan.md)).
+The job runs every 15 minutes by default (`measurement_rollup_cron`). A tick that finds a run in
+progress is **skipped, not queued**: the rebuild starts at the next tick after that run finishes, so up
+to ~15 minutes later. With `scheduled_jobs_enabled = false` the job never runs on its own — the
+statement has no effect until the backend restarts.
 
-**When to rebuild:**
+#### Clearing the flag is not always enough
 
-- the rollup logic changed (a new aggregation, a moved bucket edge);
-- raw measurements were deleted or reloaded, so the stored buckets no longer match them;
-- a partial restore left the derived tables inconsistent.
+The backfill **upserts**. It never deletes, so anything that is stored under a key the new computation
+no longer produces survives the rebuild:
 
-In the last two cases the flag alone is not enough: the job upserts over the history
-(`ON CONFLICT DO UPDATE`) and never deletes, so buckets whose raw rows are gone would survive. Clear
-the derived tables first:
+- **Bucket keys changed** (a moved bucket edge, a changed station timezone, a different
+  `resolution_seconds` derivation): the old rows stay under their old
+  `(channel_id, resolution_seconds, local_date[, local_hour])` key and the read path sums them alongside
+  the new ones. Truncate as well.
+- **Raw measurements were deleted or reloaded**: the buckets of the removed rows have nothing to
+  overwrite them. Truncate as well.
+- **The previous backfill was interrupted** (failed, cancelled, or the container was killed): the job
+  derives its range from `measurement_channel_bounds`, which the interrupted run already filled up to
+  its last committed chunk — the retry therefore covers only `[min, last committed]`, succeeds, and
+  flips the flag to `TRUE` with the rest of the history unaggregated. Truncate
+  `measurement_channel_bounds` too, or the undercount is permanent.
+
+So for anything but "the aggregation changed but its keys did not":
 
 ```sql
-TRUNCATE measurement_hourly, measurement_daily, measurement_channel_bounds;
+-- 1) stop the read path first, so the truncate below cannot be observed as zeros
 UPDATE measurement_rollup_state SET backfilled = FALSE WHERE id = 1;
+-- 2) give every backend process time to notice (the readiness answer is cached for 5 s,
+--    see plan 188), then empty the derived tables
+SELECT pg_sleep(10);
+TRUNCATE measurement_hourly, measurement_daily, measurement_channel_bounds;
 ```
 
-A full backfill also re-derives every channel's native width (`resolution_seconds`), so
-`resolution_widths_filled` needs no separate reset.
+The order matters: truncating **before** the ready flag has expired leaves a window in which the
+analytics still read the (now empty) rollups and answer with zeros.
 
-**While it runs** the app keeps working from `measurements`: the numbers stay correct, the graphs get
-slower, and a large history makes that path noticeably slower (the job lifts the statement timeout for
-its own transactions, see the capacity model above). Duration scales with history × channels; progress
-is visible in the `jobs` table and in the log lines that start with `Measurement rollup`.
+#### While it runs
 
-**Verify it finished:**
+- The numbers stay correct: every rollup-backed read falls back to `measurements` once the flag is
+  `FALSE`.
+- Totals stay correct but the graphs are slower, and on a large history noticeably so. The job lifts the
+  statement timeout for its own transactions (see the capacity model above).
+- While `measurement_channel_bounds` is empty, the per-channel native width is unknown, so the graphs are
+  served at the **requested** width instead of the source's native one — the "daily source showing
+  hourly buckets" shape that #74 fixed. It heals channel by channel as the backfill proceeds.
+- There is **no progress indicator**: the `jobs` row tells you the run is alive (`heartbeat_at`) and the
+  log shows start/finish/failure only. The chunk loop logs nothing, so do not wait for a percentage.
+
+#### Widths
+
+A full backfill fills `resolution_seconds` only for channels whose width is still `NULL`, and the bounds
+upsert keeps the coarser of the two (`GREATEST`) — an existing width is never lowered. `resolution_widths_filled`
+therefore needs no separate reset, but a plain `UPDATE` rebuild re-derives **no** existing width. If a
+channel's native width itself changed, truncate `measurement_channel_bounds` (the rows are then recreated
+from the raw data).
+
+#### Verify it finished
 
 ```sql
-SELECT backfilled, resolution_widths_filled FROM measurement_rollup_state WHERE id = 1;  -- true | true
-SELECT count(*) FROM measurement_daily;   -- one row per channel and local day
-SELECT count(*) FROM measurement_hourly;
-SELECT count(*) FROM measurement_channel_bounds WHERE resolution_seconds IS NULL;  -- 0
+-- 1) the state row: the backfill is done, and the width fill is not pending
+SELECT backfilled, resolution_widths_filled FROM measurement_rollup_state WHERE id = 1;  -- t | t
 ```
 
-and one graph call that can be compared before and after the rebuild:
+`resolution_widths_filled = false` only means the one-time width fill is still outstanding — it re-arms
+itself on the next refresh and `true` does not prove that every channel has a width (a fill that matched
+no row still sets it). Check the widths directly:
+
+```sql
+-- 2) every channel that has measurements also has bounds, and every bounds row has a width
+SELECT (SELECT count(DISTINCT channel_id) FROM measurements) AS channels_with_data,
+       (SELECT count(*) FROM measurement_channel_bounds)     AS bounds_rows,
+       (SELECT count(*) FROM measurement_channel_bounds WHERE resolution_seconds IS NULL) AS without_width;
+```
+
+`bounds_rows` must reach `channels_with_data` and `without_width` must be `0`. A bare
+`WHERE resolution_seconds IS NULL` count is not enough — an empty table also returns `0`.
+
+```sql
+-- 3) the rollups add up to the raw data, in both directions; both queries must return no rows
+SELECT channel_id, SUM(total) FROM measurement_daily GROUP BY channel_id
+EXCEPT SELECT channel_id, SUM(value) FROM measurements GROUP BY channel_id;
+
+SELECT channel_id, SUM(value) FROM measurements GROUP BY channel_id
+EXCEPT SELECT channel_id, SUM(total) FROM measurement_daily GROUP BY channel_id;
+```
+
+`measurement_daily` holds one row per channel, resolution and local day, so sum per channel (not a bare
+`count(*)`, which says nothing without an expected value). If a channel legitimately has rows at more
+than one resolution, compare one resolution at a time.
+
+Finally one API call that actually **reads the rollups**. `resolution=day` on the week timeframe is
+served from `measurement_daily`; `resolution=hour` would fall back to `measurements` and prove nothing.
+Pin the window with `as_of` so the comparison across two runs covers the same data:
 
 ```bash
-curl -s "http://localhost:8080/api/bff/station-detail/<station id>/graphs/week?resolution=hour" \
-  | jq '.resolution, .current[0]'
+curl -s "http://localhost:8080/api/bff/station-detail/<station id>/graphs/week?resolution=day&as_of=2026-01-05T00:00:00Z" \
+  | jq '.resolution, .current[0:3]'
 ```
 
 ## Contributing

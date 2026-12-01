@@ -21,23 +21,43 @@ The knowledge existed only as the sum of plan 126, plan 185 and the job's source
 An operator-facing section in `README.md`, next to the capacity model, because that is where the
 operational contract of the service already lives (timeouts, pool sizes, health endpoints). It covers:
 
-1. **What the flag means** — false: analytics read `measurements` (slower, correct), the job rebuilds;
+1. **What the flag means** — false: analytics read `measurements` (slower, correct), the job recomputes;
    true: analytics read the rollups.
-2. **The statement** — one `UPDATE`, and that the job runs on its cron (default every 15 min), that an
-   active run ends first, and that a failed backfill leaves the flag false so the next tick retries.
-3. **When the statement is not enough** — a rebuild after raw data was deleted or reloaded also needs a
-   `TRUNCATE` of `measurement_hourly`, `measurement_daily`, `measurement_channel_bounds`, because the
-   full backfill upserts and never deletes. This is the trap the issue was really about.
-4. **What to expect while it runs** — correct but slower numbers, duration scaling with history ×
-   channels, where to watch progress.
-5. **Verification** — the state row, row counts per table, the count of channels whose width is still
-   `NULL`, and one graph call to compare before and after.
-6. **That the width fill needs no separate reset** — a full backfill re-derives every channel's native
-   width.
+2. **The statement and its timing** — one `UPDATE`; the job runs on its cron (default every 15 min); a
+   tick that finds a run in progress is **skipped, not queued**, so the rebuild starts at the next tick;
+   with `scheduled_jobs_enabled = false` nothing happens until a restart.
+3. **When the statement is not enough** — three traps, all of them review findings against the first
+   draft of this document:
+   - the backfill **upserts and never deletes**, so a changed bucket key (timezone, bucket edge,
+     `resolution_seconds` derivation) leaves orphan rows that the read path sums;
+   - raw data that was deleted or reloaded leaves buckets with nothing to overwrite them;
+   - an **interrupted** backfill already filled `measurement_channel_bounds` up to its last committed
+     chunk, and the job derives its next range from that table — so the retry covers only the beginning
+     of the history, succeeds, and flips the flag to `TRUE` with the rest unaggregated. Truncate
+     `measurement_channel_bounds` as well, or the undercount is permanent.
+4. **Order matters** — clear the flag first, wait past the 5 s readiness TTL, *then* truncate;
+   truncating first leaves a window in which the analytics still read the empty rollups and answer with
+   zeros.
+5. **What to expect while it runs** — totals stay correct but the graphs are slower; while the bounds
+   table is empty the native width is unknown, so graphs are served at the requested width (the shape
+   #74 fixed) until it heals; there is **no progress indicator** (the `jobs` row shows liveness, the
+   chunk loop logs nothing).
+6. **Verification** — the state row; `bounds_rows = channels_with_data` instead of a bare `NULL`
+   count; a symmetric `EXCEPT` comparison of per-channel totals between `measurement_daily` and
+   `measurements`; and one API call that **actually reads the rollups** (`resolution=day` plus a pinned
+   `as_of`, because `resolution=hour` is served from the raw table and would prove nothing).
+7. **Widths** — only `NULL` widths are filled and `GREATEST` never lowers one, so `resolution_widths_filled`
+   needs no reset but a plain rebuild re-derives no existing width.
 
 The freshness of the readiness flag is stated as "within the 5 s window, no restart" — which is only
 true because plan 188 replaced the unbounded cache. The two plans are therefore linked in both
 directions; this document must be updated if the TTL ever changes materially.
+
+The first draft of the README section claimed that a failed or cancelled backfill retries over the same
+range, that clearing the flag suffices for any logic change, and that widths are re-derived by every
+backfill. An independent fact-check against the code showed all three to be wrong (see the plan
+history); the section now states the narrower, correct promises, and the `EXCEPT` check is the one that
+actually catches the two silent-failure modes.
 
 Cross-links were added from plan 126 (the design of the rollups) and plan 185 (the width fill), so the
 next reader reaches the runbook from either direction.
