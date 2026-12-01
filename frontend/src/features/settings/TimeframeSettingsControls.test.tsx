@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { resolutionCapabilities } from '@/test-utils/resolution'
 import { TimeframeSettingsControls } from './TimeframeSettingsControls'
 import { TrendSettingsProvider } from './TrendSettingsContext'
 import type { TimeframeSettingsValue } from './useTimeframeSettings'
@@ -11,14 +12,10 @@ function makeSettings(overrides: Partial<TimeframeSettingsValue> = {}): Timefram
     to: null,
     compare: false,
     exclude: false,
-    resolution: 'mid',
+    resolution: null,
     isIndividual: false,
-    setTimeframe: vi.fn(),
-    setFrom: vi.fn(),
-    setTo: vi.fn(),
-    setCompare: vi.fn(),
+    apply: vi.fn(),
     setExclude: vi.fn(),
-    setResolution: vi.fn(),
     ...overrides,
   }
 }
@@ -26,7 +23,7 @@ function makeSettings(overrides: Partial<TimeframeSettingsValue> = {}): Timefram
 function renderControls(settings: TimeframeSettingsValue) {
   render(
     <TrendSettingsProvider>
-      <TimeframeSettingsControls settings={settings} />
+      <TimeframeSettingsControls settings={settings} capabilities={resolutionCapabilities()} />
     </TrendSettingsProvider>,
   )
 }

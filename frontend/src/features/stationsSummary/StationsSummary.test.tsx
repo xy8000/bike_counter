@@ -1,4 +1,5 @@
 import { ok } from '@/test-utils/http'
+import { resolutionCapabilities } from '@/test-utils/resolution'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -50,6 +51,7 @@ function rawShell(stations: SummaryStation[], resolutionSeconds: number | null =
     image_url: '/img/summary.png',
     stations,
     resolution_seconds: resolutionSeconds,
+    resolutions: resolutionCapabilities(resolutionSeconds),
     last_update: '2026-01-02T12:00:00Z',
     _links: {
       self: { href: '/api/bff/stations/summary', templated: false },
@@ -292,7 +294,7 @@ describe('StationsSummary', () => {
     expect(mock).toHaveBeenCalledWith(expect.stringContaining('/api/bff/stations/summary?'))
     expect(mock).toHaveBeenCalledWith(`/api/bff/stations/summary/overview?${BASE_QUERY}`)
     expect(mock).toHaveBeenCalledWith(
-      `/api/bff/stations/summary/graphs/week?${BASE_QUERY}&resolution=hour`,
+      `/api/bff/stations/summary/graphs/week?${BASE_QUERY}&resolution=30m`,
     )
     expect(mock).toHaveBeenCalledWith(`/api/bff/stations/summary/monthly?${BASE_QUERY}`)
   })
@@ -358,12 +360,15 @@ describe('StationsSummary', () => {
     expect(await screen.findByText('Bike-Trends settings')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'This year' }))
+    // Draft only: selecting the period must not request anything.
+    expect(mock).not.toHaveBeenCalledWith(expect.stringContaining('/graphs/year'))
 
-    // The year timeframe at the default mid resolution uses the year card with
-    // the `week` granularity.
+    // Apply commits the draft: the year card is fetched once with the finest
+    // available level's token (Day).
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() =>
       expect(mock).toHaveBeenCalledWith(
-        `/api/bff/stations/summary/graphs/year?${BASE_QUERY}&resolution=week`,
+        `/api/bff/stations/summary/graphs/year?${BASE_QUERY}&resolution=day`,
       ),
     )
   })
@@ -385,6 +390,22 @@ describe('StationsSummary', () => {
     expect(
       screen.getByText('This source provides daily values, so finer resolutions are unavailable.'),
     ).toBeInTheDocument()
+  })
+
+  it('renders the notice and fetches nothing for an impossible stored pair', async () => {
+    const { mock } = makeServer({ resolutionSeconds: 86_400 })
+    renderSummary(`${ENTRY}&resolution=high`)
+
+    await screen.findByText('Total bikes (all time)')
+
+    const notices = await screen.findAllByTestId('resolution-unavailable')
+    expect(notices).toHaveLength(7)
+    expect(notices[0]).toHaveTextContent(
+      'No data available for this period with the selected resolution.',
+    )
+    // The stored high level is finer than the coarsest station: no summary
+    // graphs request may be issued for it.
+    expect(mock.mock.calls.some(([url]) => String(url).includes('/summary/graphs/'))).toBe(false)
   })
 
   it('keeps every resolution selectable when the shell reports no width', async () => {
@@ -413,7 +434,7 @@ describe('StationsSummary', () => {
     )
     await waitFor(() =>
       expect(mock).toHaveBeenCalledWith(
-        `/api/bff/stations/summary/graphs/week?${BASE_QUERY}&resolution=hour&exclude_new_stations=true`,
+        `/api/bff/stations/summary/graphs/week?${BASE_QUERY}&resolution=30m&exclude_new_stations=true`,
       ),
     )
     await waitFor(() =>
@@ -482,7 +503,7 @@ describe('StationsSummary', () => {
     )
     await waitFor(() =>
       expect(mock).toHaveBeenCalledWith(
-        `/api/bff/stations/summary/graphs/week?${BASE_QUERY}&resolution=hour&exclude=s1`,
+        `/api/bff/stations/summary/graphs/week?${BASE_QUERY}&resolution=30m&exclude=s1`,
       ),
     )
     expect(screen.getByAltText('A-Stadt')).toHaveClass('station-marker--disabled')

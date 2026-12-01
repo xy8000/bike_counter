@@ -31,7 +31,7 @@ use crate::adapter::driving::bff::dto::{
     SidebarStationDto, SidebarStatsDto, StationDetailPageDto, StationIdentityDto, StationMapDto,
     StationMapListDto, StationOverviewDto, StationOverviewStatsDto, StationSearchDto,
     StationStatusDto, StationSummaryDto, StationsSummaryOverviewDto, StationsSummaryPageDto,
-    SummaryPeriodGraphsDto, VersionDto,
+    SummaryPeriodGraphsDto, VersionDto, resolution_capabilities,
 };
 use crate::adapter::driving::rest::dto::{ErrorResponseDto, LinkDto};
 use crate::adapter::driving::rest::handlers::{AppState, blocking, map_domain_error};
@@ -547,6 +547,7 @@ pub async fn get_bff_station_detail_page(
             page.last_update,
         ),
         resolution_seconds: page.resolution_seconds,
+        resolutions: resolution_capabilities(page.resolution_seconds),
         channels,
         links: detail_page_links(id, now),
     };
@@ -620,6 +621,7 @@ pub async fn get_bff_station_detail_overview(
             )
         ),
         (status = 400, description = "Unknown timeframe", body = ErrorResponseDto),
+        (status = 409, description = "The requested resolution is not available for this period/source", body = ErrorResponseDto),
         (status = 404, description = "Station not found", body = ErrorResponseDto),
         (status = 500, description = "Internal Server Error", body = ErrorResponseDto)
     )
@@ -1025,6 +1027,7 @@ pub async fn get_bff_stations_summary_page(
         image_url: format!("/api/bff/assets/{}/content", image_asset.id.0),
         stations: page.stations.into_iter().map(Into::into).collect(),
         resolution_seconds: page.resolution_seconds,
+        resolutions: resolution_capabilities(page.resolution_seconds),
         last_update: page.last_update,
         links: summary_page_links(bounds, now),
     };
@@ -1101,6 +1104,7 @@ pub async fn get_bff_stations_summary_overview(
             )
         ),
         (status = 400, description = "Invalid or missing bounds / exclude ids / unknown timeframe", body = ErrorResponseDto),
+        (status = 409, description = "The requested resolution is not available for this period/source", body = ErrorResponseDto),
         (status = 500, description = "Internal Server Error", body = ErrorResponseDto)
     )
 )]

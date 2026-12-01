@@ -127,6 +127,21 @@ pub(crate) fn map_domain_error(error: DomainError) -> (StatusCode, Json<ErrorRes
                 error: format!("Invalid request: {}", message),
             }),
         ),
+        // A period/resolution pair the picker itself disables: 409 (the request
+        // is well-formed but cannot be served) instead of a clamped payload.
+        DomainError::ResolutionUnavailable {
+            period,
+            resolution,
+            supported,
+        } => (
+            StatusCode::CONFLICT,
+            Json(ErrorResponseDto {
+                error: format!(
+                    "Resolution '{resolution}' is not available for period '{period}'. Supported resolutions: {}",
+                    supported.join(", ")
+                ),
+            }),
+        ),
         // A capability the deployment does not provide (e.g. the database role
         // may not read the storage catalogs): 503 with a fixed sentence, the
         // detailed reason only goes to the log.

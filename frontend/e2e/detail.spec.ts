@@ -243,16 +243,19 @@ test('the settings timeframe drives the main chart and the monthly bar chart ren
     has: page.getByRole('heading', { name: 'Detailed statistics' }),
   })
 
-  // The default timeframe is "This week" (1-hour buckets).
-  await expect(statsSection.getByText('1-hour buckets', { exact: true })).toBeVisible()
+  // The default timeframe is "This week"; its bucket width is the finest
+  // available slot of the source, so assert the week card rather than a fixed
+  // granularity.
+  await expect(statsSection.getByText('This week', { exact: true }).first()).toBeVisible()
+  await expect(statsSection.locator('.recharts-wrapper').first()).toBeVisible()
 
-  // Switch to "Last 30 days" via the settings dialogue (one-click option); the
-  // main chart changes (1-day buckets) and the setting lands in the URL.
+  // Switch to "Last 30 days" via the settings dialogue (one-click option) and
+  // apply it: the main chart changes card and the setting lands in the URL.
   await page.getByRole('button', { name: 'Calculation settings' }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: 'Last 30 days', exact: true }).click()
   await dialog.getByRole('button', { name: 'Apply' }).click()
-  await expect(statsSection.getByText('1-day buckets', { exact: true })).toBeVisible()
+  await expect(statsSection.getByText('Last 30 days', { exact: true }).first()).toBeVisible()
   await expect(page).toHaveURL(/[?&]timeframe=last_30_days/)
 
   // The standalone monthly bar chart renders with a year selector: one clickable

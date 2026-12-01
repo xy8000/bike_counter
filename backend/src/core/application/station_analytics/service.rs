@@ -635,9 +635,11 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
         };
         graphs::apply_resolution(&mut pair.current, resolution);
         graphs::apply_resolution(&mut pair.previous, resolution);
-        // Clamp, never reject: a request finer than the source's native width is
-        // served at the native width, and the graphs payload reports that width.
+        // An explicitly requested (period, token) pair that the picker would
+        // disable is rejected; the clamp below only serves the absent-token
+        // default (5-minute day default, shared links without `resolution`).
         let native = self.native_resolution_seconds(&channel_ids)?;
+        graphs::validate_resolution(timeframe, resolution, native)?;
         graphs::clamp_to_native(&mut pair.current, native);
         graphs::clamp_to_native(&mut pair.previous, native);
         graphs::period_graphs_per_channel(
@@ -671,6 +673,7 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
         let mut current = graphs::custom_window(tz, from, to)?;
         graphs::apply_resolution(&mut current, resolution);
         let native = self.native_resolution_seconds(&channel_ids)?;
+        graphs::validate_custom_resolution(resolution, native)?;
         graphs::clamp_to_native(&mut current, native);
         graphs::period_graphs_per_channel(
             self.measurement_repository.as_ref(),
@@ -793,6 +796,7 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
         graphs::apply_resolution(&mut pair.current, resolution);
         graphs::apply_resolution(&mut pair.previous, resolution);
         let native = self.native_resolution_seconds(&channel_ids)?;
+        graphs::validate_resolution(timeframe, resolution, native)?;
         graphs::clamp_to_native(&mut pair.current, native);
         graphs::clamp_to_native(&mut pair.previous, native);
         graphs::period_graphs_per_station(
@@ -832,6 +836,7 @@ impl StationAnalyticsServicePort for StationAnalyticsService {
         let mut current = graphs::custom_window(tz, from, to)?;
         graphs::apply_resolution(&mut current, resolution);
         let native = self.native_resolution_seconds(&channel_ids)?;
+        graphs::validate_custom_resolution(resolution, native)?;
         graphs::clamp_to_native(&mut current, native);
         graphs::period_graphs_per_station(
             self.measurement_repository.as_ref(),

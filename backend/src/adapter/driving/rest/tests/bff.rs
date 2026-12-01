@@ -665,6 +665,18 @@ async fn openapi_contains_bff_paths_schemas_and_tag() {
         schema_documents(&schemas["StationsSummaryPageDto"], "resolution_seconds"),
         "StationsSummaryPageDto should document the coarsest native resolution"
     );
+    // The capability payload names which resolutions each period supports, so a
+    // generated client does not re-encode the period table.
+    for schema in ["StationDetailPageDto", "StationsSummaryPageDto"] {
+        assert!(
+            schema_documents(&schemas[schema], "resolutions"),
+            "{schema} should document the per-period resolution capabilities"
+        );
+    }
+    assert!(
+        schemas.get("ResolutionSlotDto").is_some(),
+        "the capability slot DTO must be part of the OpenAPI schema"
+    );
 
     // The storage payload documents the raw byte fields (the frontend formats
     // them) plus the per-table context rows the dialog renders.
@@ -1104,6 +1116,20 @@ async fn bff_station_detail_page_reports_the_coarsest_native_resolution() {
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["resolution_seconds"], 86_400);
+    // The capability payload lists the week slots and marks the finer-than-daily
+    // ones unavailable, from the same domain table the API validates against.
+    let week = body["resolutions"]["week"]
+        .as_array()
+        .expect("the shell must expose the week resolution slots");
+    assert_eq!(week.len(), 3);
+    assert_eq!(week[0]["level"], "high");
+    assert_eq!(week[0]["token"], "30m");
+    assert_eq!(week[0]["available"], false);
+    assert_eq!(week[1]["token"], "hour");
+    assert_eq!(week[1]["available"], false);
+    assert_eq!(week[2]["level"], "low");
+    assert_eq!(week[2]["token"], "day");
+    assert_eq!(week[2]["available"], true);
 }
 
 #[tokio::test]
@@ -1120,10 +1146,15 @@ async fn bff_station_detail_page_reports_a_null_resolution_when_unknown() {
 
     assert_eq!(status, StatusCode::OK);
     assert!(body["resolution_seconds"].is_null());
+    // An unknown width keeps every slot available, so nothing is disabled.
+    let day = body["resolutions"]["day"]
+        .as_array()
+        .expect("the shell must expose the day resolution slots");
+    assert!(day.iter().all(|slot| slot["available"] == true));
 }
 
 #[tokio::test]
-async fn bff_station_detail_graphs_reports_and_clamps_the_effective_resolution() {
+async fn bff_station_detail_graphs_rejects_an_impossible_resolution_and_clamps_the_default() {
     let app = TestApp::with_station_analytics_service(analytics_with_resolutions(&[
         (fixtures::CHANNEL_ID_A, 86_400),
         (fixtures::CHANNEL_ID_B, 86_400),
@@ -1135,20 +1166,45 @@ async fn bff_station_detail_graphs_reports_and_clamps_the_effective_resolution()
         )
     };
 
-    // A finer request is clamped to the native width instead of rejected: an old
-    // shared `resolution=30m` link still answers, at day buckets, and says so.
+    // An explicit token finer than the daily source is an impossible pair: 409,
+    // and the body names the period and what the source can serve, instead of a
+    // clamped payload the picker itself disables.
     for requested in ["30m", "hour"] {
         let (status, body) = app.get_json(&url(requested)).await;
         assert_eq!(
             status,
-            StatusCode::OK,
-            "requesting {requested} on a daily source must clamp, not fail"
+            StatusCode::CONFLICT,
+            "requesting {requested} on a daily source must be rejected"
         );
-        assert_eq!(
-            body["resolution"], "day",
-            "the response must report the effective (clamped) width"
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("'week'"),
+            "body must name the period: {error}"
+        );
+        assert!(
+            error.contains("Supported resolutions: day"),
+            "body must name the supported tokens: {error}"
         );
     }
+
+    // A token the period does not offer at all (quarter is a year/multi-year
+    // slot) is rejected for the same reason.
+    let (status, _) = app.get_json(&url("quarter")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // The *absent* token keeps the clamp: the week default (hour) is still
+    // served as day buckets on this daily source.
+    let (status, body) = app
+        .get_json(&format!(
+            "/api/bff/station-detail/{}/graphs/week?as_of=2024-01-11T12:00:00Z",
+            fixtures::STATION_ID_A
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["resolution"], "day",
+        "the absent default must still be clamped to the native width"
+    );
 }
 
 #[tokio::test]
@@ -1506,6 +1562,14 @@ async fn bff_station_summary_shell_reports_the_coarsest_native_resolution() {
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["resolution_seconds"], 86_400);
+    // The coarsest width drives every period's availability server-side.
+    let month = body["resolutions"]["last_30_days"]
+        .as_array()
+        .expect("the summary shell must expose the 30-day slots");
+    assert_eq!(month[0]["token"], "hour");
+    assert_eq!(month[0]["available"], false);
+    assert_eq!(month[1]["token"], "day");
+    assert_eq!(month[1]["available"], true);
 }
 
 #[tokio::test]

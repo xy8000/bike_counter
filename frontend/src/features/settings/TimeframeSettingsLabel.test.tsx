@@ -10,14 +10,10 @@ function makeSettings(overrides: Partial<TimeframeSettingsValue> = {}): Timefram
     to: null,
     compare: false,
     exclude: false,
-    resolution: 'mid',
+    resolution: null,
     isIndividual: false,
-    setTimeframe: vi.fn(),
-    setFrom: vi.fn(),
-    setTo: vi.fn(),
-    setCompare: vi.fn(),
+    apply: vi.fn(),
     setExclude: vi.fn(),
-    setResolution: vi.fn(),
     ...overrides,
   }
 }

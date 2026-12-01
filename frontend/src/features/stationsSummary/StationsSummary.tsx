@@ -8,7 +8,7 @@ import { ErrorBoundary } from '../../lib/ErrorBoundary'
 import type { HourRadarSeries } from '../stationDetail/HourRadar'
 import { SharePie, type ShareSlice } from '../stationDetail/SharePie'
 import type { BarSeries } from '../stationDetail/TimeSeriesBarChart'
-import { resolutionGranularity } from '../stationDetail/resolution'
+import { effectiveResolution } from '../stationDetail/resolution'
 import {
   alignSeries,
   timeframeSeries,
@@ -233,7 +233,7 @@ function SummaryContent({
   const { excludeNewStations, setExcludeNewStations } = useTrendSettings()
   const [searchParams, setSearchParams] = useSearchParams()
   const settings = useTimeframeSettings(searchParams, setSearchParams)
-  const { timeframe, from, to, compare, resolution, isIndividual } = settings
+  const { timeframe, from, to, compare, isIndividual } = settings
 
   // A shared link carries the Bike-Trends flag (`exclude_new_stations=1`); sync
   // it into the app-global context so the header and every stats card agree with
@@ -253,8 +253,15 @@ function SummaryContent({
   // RESPONSE's effective resolution (the coarsest native width across the
   // selected stations), never from the requested level. Compare is disabled for
   // a custom range.
-  const requestedGranularity = resolutionGranularity(resolution, timeframe, from, to)
-  const graphLink = graphsLink(page._links, isIndividual, timeframe, from, to, requestedGranularity)
+  // The stored level is resolved against the summary shell's capability
+  // payload (the coarsest native width across the selected stations). An
+  // explicitly stored, unavailable pair renders the notice and fetches nothing.
+  const resolution = effectiveResolution(settings.resolution, timeframe, from, to, page.resolutions)
+  const requestedGranularity = resolution.granularity
+  const graphLink =
+    resolution.valid && requestedGranularity
+      ? graphsLink(page._links, isIndividual, timeframe, from, to, requestedGranularity)
+      : null
   const comparePrevious = compare && !isIndividual
 
   const { overview, error: overviewError } = useStationsSummaryOverview(
@@ -274,8 +281,14 @@ function SummaryContent({
   )
 
   const cfg = withResolutionHint(
-    timeframeConfig(isIndividual, timeframe, from, to, graphs?.resolution ?? requestedGranularity),
-    requestedGranularity,
+    timeframeConfig(
+      isIndividual,
+      timeframe,
+      from,
+      to,
+      graphs?.resolution ?? requestedGranularity ?? 'day',
+    ),
+    requestedGranularity ?? 'day',
     graphs?.resolution,
   )
 
@@ -340,10 +353,11 @@ function SummaryContent({
           <TimeframeSettingsControls
             settings={settings}
             nativeResolutionSeconds={page.resolution_seconds}
+            capabilities={page.resolutions}
           />
         </div>
 
-        {statisticsBody(period, graphsError, cfg, mainSeries, comparePrevious)}
+        {statisticsBody(period, graphsError, cfg, mainSeries, comparePrevious, !resolution.valid)}
       </section>
 
       {/* Detailed stats card: the same graphs per station, driven by the shared
@@ -351,16 +365,21 @@ function SummaryContent({
       <section className="mt-8">
         <h2 className="mb-1 text-lg font-semibold">Detailed stats</h2>
         <p className="mb-3 text-sm text-muted-foreground">The same graphs, drawn per station.</p>
-        {perSeriesStatsBody(period !== null, graphsError, {
-          cfg,
-          series: perStationSeries,
-          weekdaysTitle: 'Weekdays by station',
-          weekdays: period ? stationRadar(period, stations, cfg, comparePrevious) : [],
-          hoursTitle: 'Hours by station',
-          hours: period ? stationHourRadar(period, stations, cfg, comparePrevious) : [],
-          shareTitle: 'Share by station',
-          share: period ? <SharePie slices={stationSlices(period, stations)} /> : null,
-        })}
+        {perSeriesStatsBody(
+          period !== null,
+          graphsError,
+          {
+            cfg,
+            series: perStationSeries,
+            weekdaysTitle: 'Weekdays by station',
+            weekdays: period ? stationRadar(period, stations, cfg, comparePrevious) : [],
+            hoursTitle: 'Hours by station',
+            hours: period ? stationHourRadar(period, stations, cfg, comparePrevious) : [],
+            shareTitle: 'Share by station',
+            share: period ? <SharePie slices={stationSlices(period, stations)} /> : null,
+          },
+          !resolution.valid,
+        )}
       </section>
 
       {/* Monthly bar chart card: all available months, standalone (not driven by

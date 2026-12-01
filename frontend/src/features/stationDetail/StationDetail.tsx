@@ -8,7 +8,7 @@ import { useTrendSettings } from '../settings/TrendSettingsContext'
 import { TimeframeSettingsControls } from '../settings/TimeframeSettingsControls'
 import { useTimeframeSettings } from '../settings/useTimeframeSettings'
 import type { ChannelRef, PeriodGraphs, StationDetailPage } from './types'
-import { resolutionGranularity } from './resolution'
+import { effectiveResolution } from './resolution'
 import {
   alignSeries,
   timeframeSeries,
@@ -168,7 +168,7 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
   const { channels } = page
   const [searchParams, setSearchParams] = useSearchParams()
   const settings = useTimeframeSettings(searchParams, setSearchParams)
-  const { timeframe, from, to, compare, resolution, isIndividual } = settings
+  const { timeframe, from, to, compare, isIndividual } = settings
   const { excludeNewStations, setExcludeNewStations } = useTrendSettings()
 
   // A shared link carries the Bike-Trends flag (`exclude_new_stations=1`); sync
@@ -181,16 +181,17 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
     if (urlExclude !== null) setExcludeNewStations(urlExclude)
   }, [urlExclude, setExcludeNewStations])
 
-  // The fixed timeframes use their HATEOAS link and static config; the
-  // individual range builds its own link (from/to appended to the `graphs_day`
-  // base) and derives its config (labels/axis) from the selected range. The
-  // resolution level maps to a concrete granularity per timeframe/range, which
-  // drives the `resolution` query token on the link. The chart label is then
-  // taken from the RESPONSE's effective resolution (the API clamps a request
-  // finer than the source to the source's native width), never from the level
-  // alone. Compare is disabled for a custom range.
-  const requestedGranularity = resolutionGranularity(resolution, timeframe, from, to)
-  const graphLink = graphsLink(page._links, isIndividual, timeframe, from, to, requestedGranularity)
+  // The stored level is resolved against the shell's capability payload. An
+  // explicitly stored level the source cannot serve is an impossible pair: the
+  // graphs link becomes `null` (no request) and the cards show the notice
+  // instead of a skeleton. With nothing stored the finest available level is
+  // derived, so the implicit default never blanks the page.
+  const resolution = effectiveResolution(settings.resolution, timeframe, from, to, page.resolutions)
+  const requestedGranularity = resolution.granularity
+  const graphLink =
+    resolution.valid && requestedGranularity
+      ? graphsLink(page._links, isIndividual, timeframe, from, to, requestedGranularity)
+      : null
   const comparePrevious = compare && !isIndividual
 
   // Each stats card fetches its own sub-resource through the shell's links
@@ -204,8 +205,14 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
   const { data: monthly, error: monthlyError } = useStationMonthly(page._links.monthly)
 
   const cfg = withResolutionHint(
-    timeframeConfig(isIndividual, timeframe, from, to, graphs?.resolution ?? requestedGranularity),
-    requestedGranularity,
+    timeframeConfig(
+      isIndividual,
+      timeframe,
+      from,
+      to,
+      graphs?.resolution ?? requestedGranularity ?? 'day',
+    ),
+    requestedGranularity ?? 'day',
     graphs?.resolution,
   )
 
@@ -267,6 +274,7 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
           <TimeframeSettingsControls
             settings={settings}
             nativeResolutionSeconds={page.resolution_seconds}
+            capabilities={page.resolutions}
           />
         </div>
 
@@ -280,7 +288,7 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
           </p>
         )}
 
-        {statisticsBody(period, graphsError, cfg, mainSeries, comparePrevious)}
+        {statisticsBody(period, graphsError, cfg, mainSeries, comparePrevious, !resolution.valid)}
       </section>
 
       {/* Detailed stats card: the same graphs per channel, all driven by the
@@ -288,16 +296,21 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
       <section className="mt-8">
         <h2 className="mb-1 text-lg font-semibold">Detailed stats</h2>
         <p className="mb-3 text-sm text-muted-foreground">The same graphs, drawn per channel.</p>
-        {perSeriesStatsBody(period !== null, graphsError, {
-          cfg,
-          series: perChannelSeries,
-          weekdaysTitle: 'Weekdays by channel',
-          weekdays: period ? channelRadar(period, channels, cfg, comparePrevious) : [],
-          hoursTitle: 'Hours by channel',
-          hours: period ? channelHourRadar(period, channels, cfg, comparePrevious) : [],
-          shareTitle: 'Share by channel',
-          share: period ? <ChannelPie totals={period.channel_pie} channels={channels} /> : null,
-        })}
+        {perSeriesStatsBody(
+          period !== null,
+          graphsError,
+          {
+            cfg,
+            series: perChannelSeries,
+            weekdaysTitle: 'Weekdays by channel',
+            weekdays: period ? channelRadar(period, channels, cfg, comparePrevious) : [],
+            hoursTitle: 'Hours by channel',
+            hours: period ? channelHourRadar(period, channels, cfg, comparePrevious) : [],
+            shareTitle: 'Share by channel',
+            share: period ? <ChannelPie totals={period.channel_pie} channels={channels} /> : null,
+          },
+          !resolution.valid,
+        )}
       </section>
 
       {/* Monthly bar chart card: all available months, standalone (not driven by

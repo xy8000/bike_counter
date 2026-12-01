@@ -212,6 +212,79 @@ pub struct PerChannelSeries {
     pub hourly_previous: Vec<HourTotal>,
 }
 
+/// One selectable slot of a period's resolution changer: the persisted rank
+/// (`high` / `mid` / `low`) and the concrete resolution token it maps to for
+/// that period. The rank is a UI/persistence value; the token is what the API
+/// serves, so the same rank means a different width per period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolutionOption {
+    pub level: &'static str,
+    pub resolution: GraphResolution,
+}
+
+/// The slots of the four fixed periods, finest first. Mirrors the resolution
+/// changer: `day` 15m/30m/hour, `week` 30m/hour/day, `last_30_days`
+/// hour/day/week, `year` day/week/month.
+const DAY_RESOLUTIONS: [ResolutionOption; 3] = [
+    ResolutionOption {
+        level: "high",
+        resolution: GraphResolution::FifteenMinutes,
+    },
+    ResolutionOption {
+        level: "mid",
+        resolution: GraphResolution::ThirtyMinutes,
+    },
+    ResolutionOption {
+        level: "low",
+        resolution: GraphResolution::Hour,
+    },
+];
+
+const WEEK_RESOLUTIONS: [ResolutionOption; 3] = [
+    ResolutionOption {
+        level: "high",
+        resolution: GraphResolution::ThirtyMinutes,
+    },
+    ResolutionOption {
+        level: "mid",
+        resolution: GraphResolution::Hour,
+    },
+    ResolutionOption {
+        level: "low",
+        resolution: GraphResolution::Day,
+    },
+];
+
+const LAST_30_DAYS_RESOLUTIONS: [ResolutionOption; 3] = [
+    ResolutionOption {
+        level: "high",
+        resolution: GraphResolution::Hour,
+    },
+    ResolutionOption {
+        level: "mid",
+        resolution: GraphResolution::Day,
+    },
+    ResolutionOption {
+        level: "low",
+        resolution: GraphResolution::Week,
+    },
+];
+
+const YEAR_RESOLUTIONS: [ResolutionOption; 3] = [
+    ResolutionOption {
+        level: "high",
+        resolution: GraphResolution::Day,
+    },
+    ResolutionOption {
+        level: "mid",
+        resolution: GraphResolution::Week,
+    },
+    ResolutionOption {
+        level: "low",
+        resolution: GraphResolution::Month,
+    },
+];
+
 /// One selectable timeframe of the detail/summary graphs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GraphTimeframe {
@@ -250,6 +323,41 @@ impl GraphTimeframe {
         GraphTimeframe::ALL
             .into_iter()
             .find(|tf| tf.as_str() == key)
+    }
+
+    /// The three resolution slots this period offers, finest first. This is the
+    /// single source of the period -> resolution table: the BFF capability
+    /// payload and the request validator both read it, so a hand-edited URL and
+    /// the dialog cannot disagree about what a period supports.
+    pub fn resolution_options(&self) -> &'static [ResolutionOption] {
+        match self {
+            GraphTimeframe::Day => &DAY_RESOLUTIONS,
+            GraphTimeframe::Week => &WEEK_RESOLUTIONS,
+            GraphTimeframe::Last30Days => &LAST_30_DAYS_RESOLUTIONS,
+            GraphTimeframe::Year => &YEAR_RESOLUTIONS,
+        }
+    }
+
+    /// Whether this period offers `resolution` as one of its three slots.
+    pub fn offers(&self, resolution: GraphResolution) -> bool {
+        self.resolution_options()
+            .iter()
+            .any(|option| option.resolution == resolution)
+    }
+
+    /// Whether this period offers `resolution` **and** the source's native width
+    /// can serve it. An unknown native width makes every offered slot available.
+    pub fn resolves(&self, resolution: GraphResolution, native_seconds: Option<i64>) -> bool {
+        self.offers(resolution) && !resolution.is_finer_than(native_seconds)
+    }
+
+    /// The offered tokens whose width the source can serve, in slot order.
+    pub fn supported_tokens(&self, native_seconds: Option<i64>) -> Vec<&'static str> {
+        self.resolution_options()
+            .iter()
+            .filter(|option| !option.resolution.is_finer_than(native_seconds))
+            .map(|option| option.resolution.as_str())
+            .collect()
     }
 }
 
@@ -310,6 +418,29 @@ impl GraphResolution {
             GraphResolution::Month => BucketGranularity::Month,
             GraphResolution::Quarter => BucketGranularity::Quarter,
         }
+    }
+
+    /// The width this resolution represents, in seconds. Calendar tiers use
+    /// their shortest possible length; that is enough to order them and to
+    /// compare them with a native width.
+    pub fn width_seconds(self) -> i64 {
+        const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
+        match self {
+            GraphResolution::FifteenMinutes => 15 * 60,
+            GraphResolution::ThirtyMinutes => 30 * 60,
+            GraphResolution::Hour => 60 * 60,
+            GraphResolution::Day => SECONDS_PER_DAY,
+            GraphResolution::Week => 7 * SECONDS_PER_DAY,
+            GraphResolution::Month => 28 * SECONDS_PER_DAY,
+            GraphResolution::Quarter => 90 * SECONDS_PER_DAY,
+        }
+    }
+
+    /// Whether this bucket is finer than a source that natively delivers
+    /// `native_seconds`-wide values. An unknown (or non-positive) native width
+    /// is never finer.
+    pub fn is_finer_than(self, native_seconds: Option<i64>) -> bool {
+        matches!(native_seconds, Some(seconds) if seconds > 0 && self.width_seconds() < seconds)
     }
 
     /// The selectable token equivalent of an effective bucket granularity.
@@ -662,5 +793,71 @@ mod tests {
             GraphResolution::at_least(400 * 86_400),
             GraphResolution::Quarter
         );
+    }
+
+    #[test]
+    fn graph_timeframe_owns_the_period_resolution_table() {
+        let levels = |timeframe: GraphTimeframe| {
+            timeframe
+                .resolution_options()
+                .iter()
+                .map(|option| (option.level, option.resolution.as_str()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            levels(GraphTimeframe::Day),
+            vec![("high", "15m"), ("mid", "30m"), ("low", "hour")]
+        );
+        assert_eq!(
+            levels(GraphTimeframe::Week),
+            vec![("high", "30m"), ("mid", "hour"), ("low", "day")]
+        );
+        assert_eq!(
+            levels(GraphTimeframe::Last30Days),
+            vec![("high", "hour"), ("mid", "day"), ("low", "week")]
+        );
+        assert_eq!(
+            levels(GraphTimeframe::Year),
+            vec![("high", "day"), ("mid", "week"), ("low", "month")]
+        );
+        // A token only belongs to the periods that offer it as a slot.
+        assert!(GraphTimeframe::Week.offers(GraphResolution::Day));
+        assert!(!GraphTimeframe::Week.offers(GraphResolution::Week));
+        assert!(!GraphTimeframe::Day.offers(GraphResolution::Quarter));
+    }
+
+    #[test]
+    fn resolution_availability_filters_by_native_width() {
+        // Daily source: only day-and-coarser slots survive on each period.
+        assert!(!GraphTimeframe::Day.resolves(GraphResolution::Hour, Some(86_400)));
+        assert!(GraphTimeframe::Week.resolves(GraphResolution::Day, Some(86_400)));
+        assert!(GraphTimeframe::Year.resolves(GraphResolution::Month, Some(86_400)));
+        // A quarter-hour source serves every slot of every fixed period.
+        for timeframe in GraphTimeframe::ALL {
+            for option in timeframe.resolution_options() {
+                assert!(timeframe.resolves(option.resolution, Some(900)));
+            }
+        }
+        // Unknown width never disables anything.
+        assert!(GraphTimeframe::Day.resolves(GraphResolution::FifteenMinutes, None));
+        assert_eq!(
+            GraphTimeframe::Week.supported_tokens(Some(86_400)),
+            vec!["day"]
+        );
+        // A monthly source leaves the day period with no available slot at all.
+        assert!(
+            GraphTimeframe::Day
+                .supported_tokens(Some(86_400 * 28))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn resolution_widths_order_the_tiers() {
+        assert!(GraphResolution::FifteenMinutes.is_finer_than(Some(3600)));
+        assert!(!GraphResolution::Hour.is_finer_than(Some(3600)));
+        assert!(!GraphResolution::FifteenMinutes.is_finer_than(None));
+        assert_eq!(GraphResolution::Day.width_seconds(), 86_400);
+        assert_eq!(GraphResolution::Quarter.width_seconds(), 90 * 86_400);
     }
 }

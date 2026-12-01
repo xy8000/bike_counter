@@ -24,8 +24,8 @@ use crate::core::domain::measurements::repository_port::{
     HourTotal, MeasurementRepository, TimeBucket, WeekdayTotal,
 };
 use crate::core::domain::station_analytics::{
-    GraphResolution, PerChannelSeries, PerStationSeries, PeriodGraphs, StationTotal,
-    SummaryPeriodGraphs,
+    GraphResolution, GraphTimeframe, PerChannelSeries, PerStationSeries, PeriodGraphs,
+    StationTotal, SummaryPeriodGraphs,
 };
 
 use super::resolution::introduced_after;
@@ -184,6 +184,57 @@ pub(super) fn apply_resolution(window: &mut Window, resolution: Option<GraphReso
     if let Some(resolution) = resolution {
         window.granularity = resolution.to_bucket_granularity();
     }
+}
+
+/// Rejects an explicit `resolution` that the period does not offer or that the
+/// source's native width cannot serve (HTTP 409 at the BFF). An absent token is
+/// *not* validated: the period's default granularity is clamped to the native
+/// width, which keeps the day timeframe's 5-minute default and shared links
+/// without a `resolution` working on a daily source.
+pub(super) fn validate_resolution(
+    timeframe: GraphTimeframe,
+    resolution: Option<GraphResolution>,
+    native_seconds: Option<i64>,
+) -> Result<(), DomainError> {
+    let Some(resolution) = resolution else {
+        return Ok(());
+    };
+    if timeframe.resolves(resolution, native_seconds) {
+        return Ok(());
+    }
+    Err(DomainError::ResolutionUnavailable {
+        period: timeframe.as_str().to_string(),
+        resolution: resolution.as_str().to_string(),
+        supported: timeframe
+            .supported_tokens(native_seconds)
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+    })
+}
+
+/// The custom-range variant of [`validate_resolution`]: an individual range has
+/// no fixed slot table (its option set depends on the span), so only the
+/// source's native width is checked here; the span table is a display concern.
+pub(super) fn validate_custom_resolution(
+    resolution: Option<GraphResolution>,
+    native_seconds: Option<i64>,
+) -> Result<(), DomainError> {
+    let Some(resolution) = resolution else {
+        return Ok(());
+    };
+    if !resolution.is_finer_than(native_seconds) {
+        return Ok(());
+    }
+    Err(DomainError::ResolutionUnavailable {
+        period: "custom".to_string(),
+        resolution: resolution.as_str().to_string(),
+        supported: GraphResolution::ALL
+            .into_iter()
+            .filter(|candidate| !candidate.is_finer_than(native_seconds))
+            .map(|candidate| candidate.as_str().to_string())
+            .collect(),
+    })
 }
 
 /// The width a bucket granularity represents, in seconds. The calendar tiers
