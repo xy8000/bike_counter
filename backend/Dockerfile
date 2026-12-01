@@ -12,11 +12,21 @@ RUN apk add --no-cache curl make musl-dev perl pkgconf
 
 # Cache dependencies by compiling a minimal stub first, so the real build
 # only recompiles the crate itself.
+#
+# The stub references nothing, so cargo's `unused_dependencies` manifest lint
+# reports every dependency that only the real source uses — sixteen of them on
+# v0.0.13 (arrow, chrono-tz, cron, csv, futures, include_dir, parquet,
+# r2d2_postgres, refinery, rust-s3, tar, tower-http, tracing-subscriber, ureq,
+# utoipa-swagger-ui, zip). That is an artefact of the warming stub, not a
+# statement about the manifest: the real build below uses all of them, and the
+# list is pure noise in the release log. Only the warm-up's own failure is
+# worth surfacing, so its output is captured and printed only when it fails.
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src \
     && echo 'fn main() {}' > src/main.rs \
-    && cargo build --release --locked \
-    && rm -rf src
+    && { cargo build --release --locked >/tmp/deps-warmup.log 2>&1 \
+         || { cat /tmp/deps-warmup.log; exit 1; }; } \
+    && rm -rf src /tmp/deps-warmup.log
 
 # Build the real application.
 # Docker COPY preserves the host files' original mtimes, which may be older than
