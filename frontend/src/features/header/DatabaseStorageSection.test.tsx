@@ -62,8 +62,11 @@ describe('DatabaseStorageSection', () => {
     expect(within(rows[0]).getByText('measurements')).toBeInTheDocument()
     expect(within(rows[0]).getByText('3.2 GB')).toBeInTheDocument()
     expect(within(rows[0]).getByText('97.1 %')).toBeInTheDocument()
-    // Heap/index split plus the row, dead-tuple and autovacuum context.
-    expect(within(rows[0]).getByText(/heap 2 GB · indexes 1.2 GB/)).toBeInTheDocument()
+    // Heap/index split plus the row, dead-tuple and autovacuum context; the
+    // "incl. TOAST/FSM/VM" note explains why the total is larger than the two.
+    expect(
+      within(rows[0]).getByText(/heap 2 GB · index 1.2 GB · incl\. TOAST\/FSM\/VM/),
+    ).toBeInTheDocument()
     expect(within(rows[0]).getByText(/≈ 42\.000\.000 rows/)).toBeInTheDocument()
 
     // A table that was never autovacuumed says so instead of showing a date.

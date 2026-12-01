@@ -67,7 +67,9 @@ describe('formatBytes', () => {
   })
 
   it('rounds larger values to whole units', () => {
-    // 3.4 GB as reported by pg_database_size for a ~3 GB database.
+    // A ~3.4 GiB database (3_650_722_201 bytes). `pg_size_pretty` would print
+    // `3481 MB` — it only promotes at ten of the next unit — so this format is
+    // deliberately not psql output.
     expect(formatBytes(3_650_722_201)).toBe('3.4 GB')
     expect(formatBytes(340 * 1024 ** 2)).toBe('340 MB')
   })

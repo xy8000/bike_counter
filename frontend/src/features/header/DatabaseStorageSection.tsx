@@ -12,7 +12,8 @@ function tableDetail(table: DatabaseStorageTable): string {
     : 'never autovacuumed'
   return [
     `heap ${formatBytes(table.heap_bytes)}`,
-    `indexes ${formatBytes(table.index_bytes)}`,
+    `index ${formatBytes(table.index_bytes)}`,
+    'incl. TOAST/FSM/VM',
     `≈ ${formatNumber(table.row_estimate)} rows`,
     `${formatNumber(table.dead_tuples)} dead`,
     vacuum,

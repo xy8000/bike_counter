@@ -7,6 +7,11 @@
 //!
 //! Only **successful** reads are cached: a transient database failure must be
 //! retried on the next request instead of being pinned for the whole TTL.
+//!
+//! The 30 s TTL is not the freshness bound the operator sees: the BFF serves the
+//! payload with `Cache-Control: max-age=60, stale-while-revalidate=300`, so the
+//! browser may revalidate later and freshness is therefore "at most ~5 minutes in
+//! a tab that stays open".
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -47,7 +52,11 @@ impl DatabaseStorageService {
     /// The mutex is only held to read or store the cached value, never while the
     /// catalog queries run, so a slow database cannot block a concurrent cached
     /// read.
-    pub fn footprint(&self) -> Result<DatabaseFootprint, DomainError> {
+    ///
+    /// Concurrent misses are not single-flighted: after the TTL expires, N
+    /// parallel requests each read the catalogs (the same accepted trade-off as
+    /// `ProviderHealthCache`).
+    pub fn cached_footprint(&self) -> Result<DatabaseFootprint, DomainError> {
         {
             let guard = self
                 .cached
@@ -70,9 +79,11 @@ impl DatabaseStorageService {
     }
 }
 
+// The two methods must keep different names: `self.footprint()` here would
+// silently recurse into the trait method if the inherent method were renamed.
 impl DatabaseStorageServicePort for DatabaseStorageService {
     fn footprint(&self) -> Result<DatabaseFootprint, DomainError> {
-        self.footprint()
+        self.cached_footprint()
     }
 }
 
@@ -130,8 +141,8 @@ mod tests {
         let (reader, calls) = reader(Ok(footprint(1024)));
         let service = DatabaseStorageService::new(reader, Duration::from_secs(60));
 
-        let first = service.footprint().unwrap();
-        let second = service.footprint().unwrap();
+        let first = service.cached_footprint().unwrap();
+        let second = service.cached_footprint().unwrap();
 
         assert_eq!(calls.load(Ordering::SeqCst), 1, "one catalog read");
         assert_eq!(second, first);
@@ -143,8 +154,8 @@ mod tests {
         let (reader, calls) = reader(Ok(footprint(2048)));
         let service = DatabaseStorageService::new(reader, Duration::ZERO);
 
-        service.footprint().unwrap();
-        let second = service.footprint().unwrap();
+        service.cached_footprint().unwrap();
+        let second = service.cached_footprint().unwrap();
 
         assert_eq!(calls.load(Ordering::SeqCst), 2, "TTL elapsed");
         assert_eq!(second.database_bytes, 2048);
@@ -155,8 +166,8 @@ mod tests {
         let (reader, calls) = reader(Err("insufficient privilege".to_string()));
         let service = DatabaseStorageService::new(reader, Duration::from_secs(60));
 
-        let first = service.footprint();
-        let second = service.footprint();
+        let first = service.cached_footprint();
+        let second = service.cached_footprint();
 
         assert!(matches!(first, Err(DomainError::Unavailable(_))));
         assert!(matches!(second, Err(DomainError::Unavailable(_))));

@@ -10,9 +10,13 @@ use crate::core::domain::error::DomainError;
 pub trait StorageFootprintReader: Send + Sync {
     /// The current footprint of this database and its user tables.
     ///
-    /// Returns [`DomainError::Unavailable`] when the connected role may not read
-    /// the catalogs (e.g. no `CONNECT` on the database, no `SELECT` on a
-    /// relation): that is a deployment restriction the UI renders as
-    /// "unavailable", not an internal failure.
+    /// Returns [`DomainError::Unavailable`] when the connected role lost
+    /// `CONNECT` (or cannot read the catalog / `pg_read_all_stats`): that is a
+    /// deployment restriction the UI renders as "unavailable", not an internal
+    /// failure. This is not about `SELECT` on a table — the relation-size
+    /// functions do not check table ACLs, and a role without `SELECT` still gets
+    /// a footprint with `NULL` statistics counters (`dead_tuples = 0`,
+    /// `last_autovacuum = NULL`; the `reltuples` fallback keeps the row estimate
+    /// sane).
     fn footprint(&self) -> Result<DatabaseFootprint, DomainError>;
 }

@@ -1,8 +1,9 @@
 //! Read model of the on-disk storage footprint of this database.
 //!
 //! Every value is what PostgreSQL itself reports from its catalogs
-//! (`pg_database_size`, `pg_total_relation_size`, `pg_stat_user_tables`), so an
-//! operator can cross-check it with `\l+` / `\dt+` in `psql`.
+//! (`pg_database_size`, `pg_total_relation_size`, `pg_stat_user_tables`), as raw
+//! bytes, so an operator can cross-check a value against the same function in
+//! `psql` (`pg_size_pretty`, used by `\l+` / `\dt+`, promotes units differently).
 
 use chrono::{DateTime, Utc};
 
@@ -20,7 +21,7 @@ pub struct DatabaseFootprint {
 }
 
 impl DatabaseFootprint {
-    /// The summed size of every user table (heap + indexes + TOAST).
+    /// The summed size of every user table (heap + indexes + TOAST/FSM/VM).
     ///
     /// The difference to `database_bytes` is the system catalogs, free-space
     /// bookkeeping and anything else Postgres keeps in the database directory.
@@ -34,7 +35,7 @@ impl DatabaseFootprint {
 pub struct TableFootprint {
     /// Relation name (`measurements`, `measurement_hourly`, …).
     pub name: String,
-    /// `pg_total_relation_size`: heap + indexes + TOAST.
+    /// `pg_total_relation_size`: heap + indexes + TOAST/FSM/VM.
     pub total_bytes: u64,
     /// `pg_relation_size`: the main heap fork only (TOAST excluded).
     pub heap_bytes: u64,

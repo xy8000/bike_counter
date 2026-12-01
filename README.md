@@ -191,7 +191,9 @@ Machine consumers get two HTTP surfaces plus a bulk export:
   storage footprint** (`/api/bff/storage`): the database total plus the biggest
   tables with their heap/index split, row estimate, dead tuples and last
   autovacuum, all as raw bytes (the frontend formats them) and read from the
-  Postgres catalogs, so the numbers are cross-checkable with `\l+` / `\dt+`.
+  Postgres catalogs, so a total can be cross-checked against
+  `pg_database_size(...)` / `pg_total_relation_size(...)` in `psql` (the pretty
+  `\l+` / `\dt+` columns use `pg_size_pretty`, whose unit promotion differs).
 
 The complete endpoint reference (parameters, schemas, examples) is served by
 Swagger-UI at <http://localhost:8080/swagger-ui/>. The backend port is published

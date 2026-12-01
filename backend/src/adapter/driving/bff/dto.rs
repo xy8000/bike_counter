@@ -235,7 +235,7 @@ pub struct TableStorageDto {
     /// Relation name (`measurements`, `measurement_hourly`, …).
     #[schema(example = "measurements")]
     pub name: String,
-    /// Heap + indexes + TOAST (`pg_total_relation_size`).
+    /// Heap + indexes + TOAST/FSM/VM (`pg_total_relation_size`).
     #[schema(example = 3400000000u64)]
     pub total_bytes: u64,
     /// The table's main heap (`pg_relation_size`, TOAST excluded).

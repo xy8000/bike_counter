@@ -6,10 +6,16 @@
 //! bounded by the number of relations, so their cost does not grow with the row
 //! count of `measurements`.
 //!
-//! A role that may not read the catalogs (no `CONNECT`, no `SELECT` on a
-//! relation) makes Postgres answer SQLSTATE `42501`; that is reported as
+//! SQLSTATE `42501` (insufficient privilege) is mapped to
 //! [`DomainError::Unavailable`] so the API can render "unavailable" instead of a
-//! generic internal error.
+//! generic internal error. That covers the real failure `pg_database_size` can
+//! raise — the role lost `CONNECT` (or cannot read the catalog /
+//! `pg_read_all_stats`) after connecting — and is **not** about `SELECT` on a
+//! table: the relation-size functions do not check table ACLs. A role that
+//! merely lacks `SELECT` still gets a footprint; `pg_stat_user_tables` then
+//! returns `NULL` counters, surfaced here as `dead_tuples = 0` and
+//! `last_autovacuum = NULL`, while the `reltuples` fallback still yields a sane
+//! row estimate.
 
 use postgres::Row;
 use postgres::error::SqlState;
@@ -97,10 +103,14 @@ fn is_permission_denied(code: Option<&SqlState>) -> bool {
     code == Some(&SqlState::INSUFFICIENT_PRIVILEGE)
 }
 
-/// Catalog sizes are `bigint`; a negative value is impossible in practice but
-/// clamped so the byte counters stay unsigned.
-fn bytes_of(value: i64) -> u64 {
-    u64::try_from(value).unwrap_or(0)
+/// Catalog sizes are `bigint`; `pg_total_relation_size`, `pg_relation_size` and
+/// `pg_indexes_size` yield `NULL` when the relation vanished between the catalog
+/// scan and the open, so `None` maps to `0`. A negative value is impossible in
+/// practice but clamped so the byte counters stay unsigned.
+fn bytes_of(value: Option<i64>) -> u64 {
+    value
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .unwrap_or(0)
 }
 
 fn table_footprint(row: &Row) -> TableFootprint {

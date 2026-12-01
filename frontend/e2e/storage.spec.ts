@@ -42,8 +42,9 @@ test('the header info dialog shows the database storage footprint', async ({ pag
     tables: { name: string; total_bytes: number }[]
   }
   await expect(total).toHaveText(formatBytes(storage.database_size_bytes))
-  expect(storage.tables[0].name).toBe('measurements')
-  expect(storage.tables[0].total_bytes).toBeGreaterThan(0)
+  const measurementsTable = storage.tables.find((table) => table.name === 'measurements')
+  expect(measurementsTable).toBeDefined()
+  expect(measurementsTable?.total_bytes).toBeGreaterThan(0)
 
   // `measurements` is listed with a real size, not an empty row.
   const rows = dialog.locator('[data-testid="storage-table"]')
@@ -51,7 +52,8 @@ test('the header info dialog shows the database storage footprint', async ({ pag
   await expect(measurements).toBeVisible()
   expect((await measurements.textContent()) ?? '').not.toMatch(/\b0 B\b/)
 
-  // The shares are percentages of the table total and add up to ~100 %.
+  // The shares are percentages of the table total and add up to ~100 % (this
+  // relies on the seeded database: `measurements` plus the rolled-up tables).
   const shares = await dialog.locator('[data-testid="storage-share"]').allTextContents()
   expect(shares.length).toBeGreaterThan(1)
   const percents = shares.map((share) => Number.parseFloat(share))

@@ -35,17 +35,20 @@ export function formatFullDateTime(time: number): string {
   })
 }
 
-/// Byte units used by [`formatBytes`], binary (1024-based) like Postgres'
-/// `pg_size_pretty`, so a value shown in the UI matches `\dt+` in `psql`.
+/// Byte units used by [`formatBytes`]: binary (1024-based) sizes shown with the
+/// familiar `B`/`kB`/`MB`/`GB` labels (the strict IEC names are `KiB`/`MiB`/…).
 const BYTE_UNITS = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'] as const
 
 /// Formats a raw byte count as a human size (`0 B`, `999 B`, `1 kB`, `1.5 kB`,
 /// `3.4 GB`).
 ///
-/// Deliberately **not** locale-grouped and with a dot decimal: the operator
-/// compares these numbers with the `pg_size_pretty` output of `psql`, which uses
-/// the same binary units and separator. One decimal below 10 units keeps the
-/// small sizes readable; larger values are rounded to whole units.
+/// Binary units (1024-based, shown as `B`/`kB`/`MB`/`GB`), one decimal below 10
+/// units, whole units above, deliberately **not** locale-grouped and with a dot
+/// decimal. This is the operator-friendly format, *not* a copy of Postgres'
+/// `pg_size_pretty`: that promotes a unit only at ten of the next size and
+/// labels plain bytes `bytes` (`3481 MB`, not `3.4 GB`; `1023 bytes`, not
+/// `1023 B`). The API returns raw bytes, so a cross-check against
+/// `pg_database_size(...)` is possible — the e2e test does exactly that.
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   let value = bytes
@@ -54,15 +57,17 @@ export function formatBytes(bytes: number): string {
     value /= 1024
     unit += 1
   }
-  const rounded = unit === 0 ? Math.round(value) : Number(value.toFixed(value < 10 ? 1 : 0))
+  const decimals = value < 10 ? 1 : 0
+  const rounded = unit === 0 ? Math.round(value) : Number(value.toFixed(decimals))
   return `${rounded} ${BYTE_UNITS[unit]}`
 }
 
 /// `part` as a percentage of `total`, one decimal (`99.1 %`).
 ///
-/// Shows `0 %` when `total` is not positive, so a share never renders as `NaN`.
+/// Shows `0 %` when `total` is not a positive finite number, so a share never
+/// renders as `NaN`.
 export function formatPercent(part: number, total: number): string {
-  if (!Number.isFinite(part) || !(total > 0)) return '0 %'
+  if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0) return '0 %'
   return `${Math.round((part / total) * 1000) / 10} %`
 }
 

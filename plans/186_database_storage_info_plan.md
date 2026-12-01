@@ -53,14 +53,21 @@ happens in the BFF DTO, so the domain stays free of UI decisions.
   indexes, TOAST and the system catalogs of this database. It does **not** include WAL,
   other databases in the cluster, the tiles volume or the garage/S3 asset store — the
   dialog says so explicitly.
-- Per-table numbers come from the same functions `\dt+` uses, so the operator can
-  cross-check them with psql.
+- Per-table numbers come from `pg_total_relation_size` / `pg_relation_size` /
+  `pg_indexes_size`. The API exposes raw bytes, so they can be cross-checked against the
+  same functions in `psql`; the pretty `\dt+` column applies `pg_size_pretty`, whose unit
+  promotion differs.
 - `n_live_tup`/`n_dead_tup` are estimates from the statistics collector, which is exactly
   what they are labelled as ("≈ rows").
-- A restricted role that cannot read the catalogs gets a clean `503` with
-  `"Database storage information is unavailable"` (a new `DomainError::Unavailable`), never
-  a generic 500 and never a stack trace. The adapter maps SQLSTATE `42501`
-  (`insufficient_privilege`) to it; any other failure stays a database error.
+- A role that has lost `CONNECT` (or otherwise cannot read the catalog) gets a clean `503`
+  with `"This information is unavailable"` (a new `DomainError::Unavailable`), never a
+  generic 500 and never a stack trace. The adapter maps SQLSTATE `42501`
+  (`insufficient_privilege`) to it; any other failure stays a database error. This covers
+  the database-level permission (`pg_database_size` checks `CONNECT`/`pg_read_all_stats`),
+  **not** `SELECT` on a table: the relation-size functions do not check table ACLs. A role
+  that merely lacks `SELECT` still gets a footprint, but `pg_stat_user_tables` returns
+  `NULL` counters — shown as `dead_tuples = 0`, `last_autovacuum = NULL`, and, thanks to
+  the `reltuples` fallback, still a sane row estimate.
 
 ### 4. BFF contract
 
@@ -87,8 +94,10 @@ table total add up to 100 %. Documented with utoipa, included in the contract te
 ### 5. Frontend
 
 - `formatBytes(bytes)` in [`format.ts`](../frontend/src/lib/format.ts): binary units
-  (`B`, `kB`, `MB`, `GB`, `TB`, `PB`, 1024-based like `pg_size_pretty`), one decimal below
-  10 units, plain dot decimal so the value can be compared with `psql` output.
+  (`B`, `kB`, `MB`, `GB`, `TB`, `PB`, 1024-based), one decimal below 10 units, plain dot
+  decimal. This is a human-friendly format, **not** `pg_size_pretty` (which promotes only
+  at ten units of the next size): the API returns raw bytes, so a cross-check against
+  `pg_database_size(...)` is possible — that is what the e2e test does.
 - `formatPercent(part, total)` for the share column.
 - `useDatabaseStorage()` fetches **on mount of the dialog body** — the dialog itself is
   only rendered while open (`{summaryOpen && <GlobalSummaryDialog …>}`), so nothing is
@@ -146,7 +155,7 @@ npm run test:unit:coverage
 
 - [x] `GET /api/bff/storage` serves the database total and the per-table sizes in bytes.
 - [x] The storage SQL lives only in the Postgres driven adapter.
-- [x] A role that cannot read the catalogs produces a `503` "unavailable", not a 500.
+- [x] A role that has lost `CONNECT` produces a `503` "unavailable", not a 500.
 - [x] The `Info` dialog shows a Storage section with total, shares, heap/index split and the
       row/dead/autovacuum context; it fetches lazily on open.
 - [x] `formatBytes` is unit-tested at the unit boundaries.
