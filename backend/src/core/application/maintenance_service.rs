@@ -52,6 +52,34 @@ impl MaintenanceService {
         self.with_window(|window| window.mark_failed(name, Utc::now()))
     }
 
+    /// Reconciles planned steps that the run found already applied under the
+    /// migration lock (another instance won the race between the pre-lock plan
+    /// and the run). Returns how many steps were marked done.
+    pub fn reconcile_applied(&self, applied: &[String]) -> usize {
+        let mut window = self.lock();
+        let now = Utc::now();
+        applied
+            .iter()
+            .filter(|name| window.mark_already_applied(name, now))
+            .count()
+    }
+
+    /// Fails the first step that is not done yet and returns its name.
+    ///
+    /// Used when the run dies before it can name a step (connect, advisory
+    /// lock, applied-migrations read): without it the page would show the whole
+    /// list as pending for the 30 s grace period even though the run already
+    /// failed.
+    pub fn fail_first_unfinished(&self) -> Option<String> {
+        match self.with_window(|window| window.fail_first_unfinished(Utc::now())) {
+            Ok(name) => name,
+            Err(error) => {
+                tracing::error!(%error, "could not mark the first unfinished step failed");
+                None
+            }
+        }
+    }
+
     /// Records a successful database round trip for the running step.
     pub fn validate(&self) {
         let mut window = self.lock();
@@ -132,6 +160,30 @@ impl MigrationObserver for WindowObserver<'_> {
         tracing::error!(name, error = ?error, "maintenance step failed");
         if let Err(transition) = self.service.fail_step(name) {
             tracing::error!(name, %transition, "maintenance step transition rejected");
+        }
+    }
+
+    fn reconciled_applied(&mut self, applied: &[String]) {
+        let reconciled = self.service.reconcile_applied(applied);
+        if reconciled > 0 {
+            tracing::info!(
+                reconciled,
+                "maintenance steps reconciled from migrations already applied under the lock"
+            );
+        }
+    }
+
+    fn run_failed(&mut self, error: &DomainError) {
+        match self.service.fail_first_unfinished() {
+            Some(name) => tracing::error!(
+                name,
+                error = ?error,
+                "maintenance step failed before it started"
+            ),
+            None => tracing::error!(
+                error = ?error,
+                "maintenance run failed after every step was done"
+            ),
         }
     }
 }
@@ -216,5 +268,69 @@ mod tests {
             service.finish().is_err(),
             "a failed window can never be finished"
         );
+    }
+
+    /// A migrator that dies before it can name a step: the connection, the
+    /// advisory lock or the applied-migrations read failed.
+    struct EarlyFailureRunner;
+
+    impl MigrationRunner for EarlyFailureRunner {
+        fn pending_steps(&self) -> Result<Vec<String>, DomainError> {
+            Ok(vec!["V33__measurements_id_bigint".to_string()])
+        }
+
+        fn run_pending(
+            &self,
+            observer: &mut dyn MigrationObserver,
+        ) -> Result<Vec<String>, DomainError> {
+            let error = DomainError::Database("connection refused".to_string());
+            observer.run_failed(&error);
+            Err(error)
+        }
+    }
+
+    #[test]
+    fn a_run_that_dies_before_its_first_step_still_marks_a_step_failed() {
+        let service = MaintenanceService::plan(vec![
+            "connect".to_string(),
+            "V33__measurements_id_bigint".to_string(),
+        ])
+        .unwrap();
+        service.begin_step("connect").unwrap();
+        service.complete_step("connect").unwrap();
+
+        assert!(service.run_migrations(&EarlyFailureRunner).is_err());
+
+        let view = service.current();
+        assert!(view.active);
+        assert_eq!(
+            view.steps[1].status, "failed",
+            "the page must not show the whole window as pending: {view:?}"
+        );
+        assert!(view.steps[1].finished_at.is_some());
+    }
+
+    #[test]
+    fn migrations_applied_before_the_run_reconcile_the_plan_so_finish_succeeds() {
+        let service = MaintenanceService::plan(vec![
+            "connect".to_string(),
+            "V33__measurements_id_bigint".to_string(),
+        ])
+        .unwrap();
+        service.begin_step("connect").unwrap();
+        service.complete_step("connect").unwrap();
+
+        // The plan was read before the lock; by the time the run holds it, V33
+        // is already applied (another instance won the race).
+        let reconciled = service.reconcile_applied(&[
+            "V12__older".to_string(),
+            "V33__measurements_id_bigint".to_string(),
+        ]);
+
+        assert_eq!(reconciled, 1);
+        assert_eq!(service.current().steps[1].status, "done");
+        service
+            .finish()
+            .expect("a reconciled plan must not make finish fail");
     }
 }

@@ -138,11 +138,13 @@ logging *which* migrations ran, unchanged.
   migrations concurrently. `runner.run_iter` applies exactly one migration per `next()`;
   the runner announces the next step *before* pulling it, which is what makes the
   "running" step truthful.
-- **The window closes after the router is published, not after the last step.** A fully
-  `done` step list is not enough: the services and the real router are built in the gap
-  after the last migration. `MaintenanceWindow::finish` is an explicit transition called
-  only after `BootstrapGate::publish`, so the gate keeps answering 503 through the
-  construction gap.
+- **The window closes immediately before the router is published, not after the last
+  step.** A fully `done` step list is not enough: the services and the real router are
+  built in the gap after the last migration. `MaintenanceWindow::finish` therefore runs
+  first and `BootstrapGate::publish` second. The gate already suspends every data route
+  while no router is published, so the construction gap stays closed, and a failed
+  `finish` can never leave a published router behind an active window (which would answer
+  503 on every data route until the process restarts).
 - **Failure behaviour.** A failed migration records the step as `failed` and keeps the
   window active. The process never publishes the services, waits
   `MIGRATION_FAILURE_GRACE` (30 s) so an open maintenance page can show the failed step,

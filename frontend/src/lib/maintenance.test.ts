@@ -81,12 +81,22 @@ describe('enterMaintenance / takeMaintenanceReturnUrl', () => {
     expect(takeMaintenanceReturnUrl()).toBeNull()
   })
 
-  it('refuses a non-relative or protocol-relative return target', () => {
-    sessionStorage.setItem(MAINTENANCE_RETURN_KEY, 'https://evil.example/steal')
-    expect(takeMaintenanceReturnUrl()).toBeNull()
+  it('refuses protocol-relative, backslash and control-character return targets', () => {
+    for (const hostile of [
+      '//evil.example/steal',
+      '/\t//evil.example/steal',
+      '/\\evil.example/steal',
+      'https://evil.example/steal',
+    ]) {
+      sessionStorage.setItem(MAINTENANCE_RETURN_KEY, hostile)
+      expect(takeMaintenanceReturnUrl(), hostile).toBeNull()
+    }
+  })
 
-    sessionStorage.setItem(MAINTENANCE_RETURN_KEY, '//evil.example/steal')
-    expect(takeMaintenanceReturnUrl()).toBeNull()
+  it('accepts a root-relative same-origin path with its query', () => {
+    sessionStorage.setItem(MAINTENANCE_RETURN_KEY, '/stations/s1?timeframe=week')
+
+    expect(takeMaintenanceReturnUrl()).toBe('/stations/s1?timeframe=week')
   })
 })
 
@@ -139,6 +149,38 @@ describe('fetchPayload', () => {
 
     await expect(fetchPayload('/api/bff/stations', 'stations')).rejects.toThrow('Failed to fetch')
     expect(assign).toHaveBeenCalledWith('/maintenance')
+  })
+
+  it.each([502, 504])(
+    'treats a %i from the edge proxy as the maintenance window',
+    async (status) => {
+      const assign = vi.spyOn(maintenanceNavigation, 'navigate').mockImplementation(() => {})
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          new Response('<html>502 Bad Gateway</html>', {
+            status,
+            headers: { 'content-type': 'text/html' },
+          }),
+        ),
+      )
+
+      await expect(fetchPayload('/api/bff/stations', 'stations')).rejects.toBeInstanceOf(
+        MaintenanceModeError,
+      )
+      expect(assign).toHaveBeenCalledWith('/maintenance')
+      expect(sessionStorage.getItem(MAINTENANCE_RETURN_KEY)).toBe('/')
+    },
+  )
+
+  it('does not redirect when the caller cancelled the request', async () => {
+    const assign = vi.spyOn(maintenanceNavigation, 'navigate').mockImplementation(() => {})
+    const aborted = new DOMException('The operation was aborted.', 'AbortError')
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(aborted))
+
+    await expect(fetchPayload('/api/bff/stations', 'stations')).rejects.toBe(aborted)
+    expect(assign).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem(MAINTENANCE_RETURN_KEY)).toBeNull()
   })
 })
 

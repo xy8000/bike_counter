@@ -105,6 +105,17 @@ pub fn create_pool_only(
         .map_err(|error| DomainError::Database(db_error(&error)))
 }
 
+/// The version-qualified identity of a migration, e.g. `V33__measurements_id_bigint`.
+///
+/// Refinery's bare `name()` omits the version, so two migrations that share a
+/// file name would produce duplicate window steps (and `MaintenanceWindow::plan`
+/// rejects duplicates). The version is refinery's identity for a migration, so
+/// the step key carries it and every observer/reconciliation callback speaks
+/// the same version-qualified name.
+fn migration_step_name(migration: &refinery::Migration) -> String {
+    migration.to_string()
+}
+
 /// The names of the migrations that are not applied yet, in execution order.
 ///
 /// Connects with the bounded retry window (no statement timeout: the migration
@@ -126,7 +137,7 @@ pub fn pending_migration_names(
     pending.sort_by_key(|migration| migration.version());
     Ok(pending
         .into_iter()
-        .map(|migration| migration.name().to_string())
+        .map(|migration| migration_step_name(&migration))
         .collect())
 }
 
@@ -182,13 +193,30 @@ pub fn run_pending_migrations(
     configuration: &DatabaseConfiguration,
     observer: &mut dyn MigrationObserver,
 ) -> Result<Vec<String>, DomainError> {
-    let mut client = connect_with_retry(&connection_config(configuration)?)?;
-    client
-        .query_one(
-            "SELECT pg_advisory_lock($1)",
-            &[&MIGRATION_ADVISORY_LOCK_KEY],
-        )
-        .map_err(|error| DomainError::Database(db_error(&error)))?;
+    let config = match connection_config(configuration) {
+        Ok(config) => config,
+        Err(error) => {
+            observer.run_failed(&error);
+            return Err(error);
+        }
+    };
+    let mut client = match connect_with_retry(&config) {
+        Ok(client) => client,
+        Err(error) => {
+            // No step has started yet, but the run has failed: report the first
+            // unfinished step as failed instead of leaving the page pending.
+            observer.run_failed(&error);
+            return Err(error);
+        }
+    };
+    if let Err(error) = client.query_one(
+        "SELECT pg_advisory_lock($1)",
+        &[&MIGRATION_ADVISORY_LOCK_KEY],
+    ) {
+        let error = DomainError::Database(db_error(&error));
+        observer.run_failed(&error);
+        return Err(error);
+    }
 
     let result = apply_pending(&mut client, observer);
 
@@ -207,7 +235,13 @@ fn apply_pending(
     observer: &mut dyn MigrationObserver,
 ) -> Result<Vec<String>, DomainError> {
     let runner = migrations::runner();
-    let applied_versions = applied_migration_versions(client)?;
+    let applied_versions = match applied_migration_versions(client) {
+        Ok(applied) => applied,
+        Err(error) => {
+            observer.run_failed(&error);
+            return Err(error);
+        }
+    };
     // `get_migrations` returns the embedded path order; refinery executes by
     // numeric version (`verify_migrations` sorts), so sort here too.
     let mut pending: Vec<refinery::Migration> = runner
@@ -217,30 +251,44 @@ fn apply_pending(
         .cloned()
         .collect();
     pending.sort_by_key(|migration| migration.version());
+
+    // The window was planned from a read taken before this lock. Tell the
+    // observer which migrations are already applied *now* so it can mark the
+    // planned steps another instance completed in the gap as done; otherwise
+    // `MaintenanceWindow::finish` would fail after the services were published
+    // and the process would crash-loop.
+    let applied_names: Vec<String> = runner
+        .get_migrations()
+        .iter()
+        .filter(|migration| applied_versions.contains(&migration.version()))
+        .map(migration_step_name)
+        .collect();
+    observer.reconciled_applied(&applied_names);
+
     let total = pending.len();
 
     let mut applied_now = Vec::with_capacity(total);
     let mut iterator = runner.run_iter(client);
     for (index, planned) in pending.iter().enumerate() {
-        let name = planned.name();
-        observer.step_started(name, total - index - 1);
+        let name = migration_step_name(planned);
+        observer.step_started(&name, total - index - 1);
         let started = std::time::Instant::now();
         match iterator.next() {
             Some(Ok(migration)) => {
-                if migration.name() != name {
+                let applied_name = migration_step_name(&migration);
+                if applied_name != name {
                     let error = DomainError::Database(format!(
-                        "migration order mismatch: expected '{name}', applied '{}'",
-                        migration.name()
+                        "migration order mismatch: expected '{name}', applied '{applied_name}'"
                     ));
-                    observer.step_failed(name, &error);
+                    observer.step_failed(&name, &error);
                     return Err(error);
                 }
-                observer.step_completed(name, started.elapsed());
-                applied_now.push(name.to_string());
+                observer.step_completed(&name, started.elapsed());
+                applied_now.push(name);
             }
             Some(Err(error)) => {
                 let error = DomainError::Database(db_error(&error));
-                observer.step_failed(name, &error);
+                observer.step_failed(&name, &error);
                 return Err(error);
             }
             None => break,

@@ -13,10 +13,25 @@ use crate::core::domain::error::DomainError;
 
 /// Notified around every migration step. `step_failed` receives the actual
 /// error so the window (and the log) can name why the step failed.
+///
+/// Two out-of-band notifications close the gaps between "the window was
+/// planned" and "refinery yielded a step":
+///
+/// - [`reconciled_applied`](MigrationObserver::reconciled_applied) is called
+///   once under the migration lock with every migration already recorded as
+///   applied, so a window planned from an earlier read can mark the steps
+///   another instance completed in the meantime as done;
+/// - [`run_failed`](MigrationObserver::run_failed) is called when the run dies
+///   before a step is known (connect, advisory lock, applied-migrations read),
+///   so the first unfinished step is reported failed instead of pending.
 pub trait MigrationObserver {
     fn step_started(&mut self, name: &str, remaining: usize);
     fn step_completed(&mut self, name: &str, took: Duration);
     fn step_failed(&mut self, name: &str, error: &DomainError);
+
+    fn reconciled_applied(&mut self, _applied: &[String]) {}
+
+    fn run_failed(&mut self, _error: &DomainError) {}
 }
 
 /// Applies the pending database migrations. `pending_steps` is called before

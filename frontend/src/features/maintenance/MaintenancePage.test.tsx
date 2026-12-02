@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -106,6 +107,20 @@ describe('MaintenancePage', () => {
     expect(within(steps[2]).queryByTestId('maintenance-age')).not.toBeInTheDocument()
   })
 
+  it('waits for the first check instead of claiming an age before a heartbeat', async () => {
+    const fresh = activeSnapshot()
+    fresh.steps![1].lastValidatedAt = null
+    stubMaintenance(fresh)
+
+    renderPage()
+
+    await screen.findByText('V33__measurements_id_bigint')
+    expect(screen.getByTestId('maintenance-waiting')).toHaveTextContent(
+      'waiting for the first check',
+    )
+    expect(screen.queryByTestId('maintenance-age')).not.toBeInTheDocument()
+  })
+
   it('ticks the age locally between polls', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(SERVER_TIME))
@@ -141,6 +156,41 @@ describe('MaintenancePage', () => {
     expect(
       await screen.findByText('summary page', undefined, { timeout: 4000 }),
     ).toBeInTheDocument()
+  })
+
+  it('keeps the stashed return target under StrictMode and returns by itself', async () => {
+    // StrictMode double-invokes render and effects in development. Reading the
+    // URL in a `useState` initializer would consume the key during render; the
+    // effect+ref must read it exactly once and keep it across the mount cycle.
+    sessionStorage.setItem(MAINTENANCE_RETURN_KEY, '/summary')
+    const getItem = vi.spyOn(Storage.prototype, 'getItem')
+    let polls = 0
+    const mock = vi.fn().mockImplementation(() => {
+      polls += 1
+      return Promise.resolve(jsonResponse(polls <= 2 ? activeSnapshot() : idleSnapshot()))
+    })
+    vi.stubGlobal('fetch', mock)
+
+    render(
+      <StrictMode>
+        <MemoryRouter initialEntries={['/maintenance']}>
+          <Routes>
+            <Route
+              path="/maintenance"
+              element={<MaintenancePage pollIntervalMs={10} clockIntervalMs={1000} />}
+            />
+            <Route path="/summary" element={<div>summary page</div>} />
+            <Route path="/" element={<div>home page</div>} />
+          </Routes>
+        </MemoryRouter>
+      </StrictMode>,
+    )
+
+    expect(
+      await screen.findByText('summary page', undefined, { timeout: 4000 }),
+    ).toBeInTheDocument()
+    const returnUrlReads = getItem.mock.calls.filter(([key]) => key === MAINTENANCE_RETURN_KEY)
+    expect(returnUrlReads).toHaveLength(1)
   })
 
   it('offers a working return action on a direct visit without a stashed route', async () => {

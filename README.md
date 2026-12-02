@@ -143,10 +143,11 @@ progress:
 - Every other `/api/v1` and `/api/bff` route answers `503` with
   `Retry-After: 5` and `{"maintenance": true, "retryAfterSeconds": 5}` until the
   migrations finished and the services are published.
-- `/health/live` stays `200`; `/health/ready` answers `503` while the window is
-  active (the data routes are not usable yet).
+- `/health` and `/health/live` stay `200`; `/health/ready` answers `503` while
+  the window is active (the data routes are not usable yet).
 - The SPA stores the URL the user asked for, renders `/maintenance` with the step
-  list and the running step's `updated X s ago`, and returns to the stored route
+  list and the running step's `updated X s ago` (or `waiting for the first check`
+  until the heartbeat has actually validated it), and returns to the stored route
   automatically once the window ends.
 
 The Compose frontend therefore starts as soon as the backend container is

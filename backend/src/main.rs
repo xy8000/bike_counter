@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
+use axum::Router;
 use include_dir::{Dir, include_dir};
 use uuid::Uuid;
 
@@ -251,6 +252,25 @@ const CONNECT_STEP: &str = "connect";
 /// short enough that the orchestrator retries promptly.
 const MIGRATION_FAILURE_GRACE: StdDuration = StdDuration::from_secs(30);
 
+/// Closes the maintenance window, then publishes the real router.
+///
+/// Ordering is deliberate: finishing **before** publishing means a failed
+/// `finish` can never leave a published router behind an active window, which
+/// would answer every data route with 503 until the process restarts. The gate
+/// still keeps data routes closed through this gap (it suspends whenever no
+/// router is published), so the window does not reopen early.
+fn finish_window_and_publish(
+    gate: &BootstrapGate,
+    maintenance: &MaintenanceService,
+    router: Router,
+) -> Result<(), String> {
+    maintenance
+        .finish()
+        .map_err(|error| format!("could not close the maintenance window: {error}"))?;
+    gate.publish(router)
+        .map_err(|_| "the bootstrap gate already has a router".to_string())
+}
+
 /// Everything the runtime needs from the composition root once the migrations
 /// have finished. The services are only built here — after the last migration —
 /// so the handler layer never observes a half-built `AppState`.
@@ -347,12 +367,8 @@ async fn start_services(
         job_reconciliation_service,
     } = composition;
     let rest_adapter = RestApiAdapter::new(services, config);
-    if gate.publish(rest_adapter.router()).is_err() {
-        tracing::error!("Fatal: the bootstrap gate already has a router");
-        std::process::exit(1);
-    }
-    if let Err(error) = maintenance.finish() {
-        tracing::error!("Fatal: could not close the maintenance window: {error}");
+    if let Err(error) = finish_window_and_publish(&gate, &maintenance, rest_adapter.router()) {
+        tracing::error!("Fatal: {error}");
         std::process::exit(1);
     }
     tracing::info!("Maintenance window closed: the application is ready");
@@ -792,6 +808,72 @@ mod tests {
         // `main`'s job and can only happen once per process).
         let filter = tracing_env_filter();
         let _ = filter.max_level_hint();
+    }
+
+    #[tokio::test]
+    async fn a_window_that_cannot_finish_is_never_published() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+
+        let maintenance = Arc::new(
+            MaintenanceService::plan(vec![CONNECT_STEP.to_string()]).expect("a unique plan"),
+        );
+        // The only step is still pending, so `finish` rejects.
+        let gate = BootstrapGate::new(maintenance.clone());
+        let router = gate.router();
+
+        let error = finish_window_and_publish(&gate, &maintenance, Router::new())
+            .expect_err("an unfinished window cannot be closed");
+        assert!(error.contains("maintenance window"), "{error}");
+
+        // Nothing was published: the gate keeps answering 503 instead of
+        // serving data routes behind a window that never closed.
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/counting-stations")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn a_finished_window_publishes_the_real_router() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use axum::routing::get;
+        use tower::ServiceExt;
+
+        let maintenance = Arc::new(
+            MaintenanceService::plan(vec![CONNECT_STEP.to_string()]).expect("a unique plan"),
+        );
+        maintenance.begin_step(CONNECT_STEP).unwrap();
+        maintenance.complete_step(CONNECT_STEP).unwrap();
+        let gate = BootstrapGate::new(maintenance.clone());
+        let router = gate.router();
+
+        finish_window_and_publish(
+            &gate,
+            &maintenance,
+            Router::new().route("/api/v1/counting-stations", get(|| async { "ok" })),
+        )
+        .expect("a finished window publishes the router");
+
+        assert!(!maintenance.current().active);
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/counting-stations")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[test]

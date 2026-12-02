@@ -1,10 +1,10 @@
 /// The maintenance window: the shared client-side contract, the redirect into
 /// `/maintenance`, and the fetch wrapper every payload request goes through.
 ///
-/// A `503` carrying `{ "maintenance": true }` (or a network error, which is what
-/// a closed port looks like before the backend binds) means the app is being
-/// migrated. The wrapper stashes the URL the user asked for and sends the
-/// browser to `/maintenance`, where the page polls the one endpoint that is
+/// A `503` carrying `{ "maintenance": true }`, a gateway `502`/`504` (what nginx
+/// answers while the backend port is closed), or a network error means the app
+/// is being migrated. The wrapper stashes the URL the user asked for and sends
+/// the browser to `/maintenance`, where the page polls the one endpoint that is
 /// answered during the window.
 
 export const MAINTENANCE_PATH = '/maintenance'
@@ -53,13 +53,24 @@ function currentAppPath(): string {
   return `${window.location.pathname}${window.location.search}`
 }
 
-/// Accepts only a root-relative, same-origin path (no protocol-relative form,
-/// no backslashes). Used on both ends of the session storage round trip.
+/// Accepts only a root-relative, same-origin path. Parsed against the current
+/// origin instead of string-matching, because the URL parser normalizes forms
+/// that slip through a prefix check: `//evil.com`, `/\t//evil.com` and
+/// `/\evil.com` all resolve to a foreign origin. Control characters are
+/// rejected up front so the parser cannot silently strip one and turn a
+/// same-origin path into a protocol-relative URL.
 function safeReturnPath(value: string | null): string | null {
-  if (!value || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) {
+  if (!value || !value.startsWith('/')) return null
+  if (/[\u0000-\u001f\u007f]/.test(value)) return null
+  let parsed: URL
+  try {
+    parsed = new URL(value, window.location.origin)
+  } catch {
     return null
   }
-  return value
+  if (parsed.origin !== window.location.origin) return null
+  if (!parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//')) return null
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`
 }
 
 /// Stashes the requested URL and navigates to the maintenance page. Called from
@@ -112,9 +123,19 @@ async function hasMaintenancePayload(response: Response): Promise<boolean> {
   }
 }
 
+/// Gateway statuses that mean "nothing is listening on the backend port yet".
+/// nginx answers these while the backend container has not bound (or is
+/// restarting inside the window), with an HTML body instead of the gate's JSON,
+/// so the payload check cannot be used for them.
+function isGatewayUnavailable(status: number): boolean {
+  return status === 502 || status === 504
+}
+
 /// Fetches a payload and turns "the backend is in maintenance" into the
-/// redirect: a network error (closed socket) or a `503` with the maintenance
-/// body. Every other non-ok response keeps the caller's error message.
+/// redirect: a network failure (`TypeError`), a `503` with the maintenance body,
+/// or a `502`/`504` from the edge proxy. Every other non-ok response keeps the
+/// caller's error message; a cancelled request (`AbortError`) is rethrown
+/// untouched.
 export async function fetchPayload(url: string, label: string): Promise<Response> {
   // Every caller passes either a literal or a path that `safeBffRequestUrl`
   // has already parsed against the BFF allowlist. Prove same-origin here as the
@@ -131,13 +152,24 @@ export async function fetchPayload(url: string, label: string): Promise<Response
     // see through that validator.
     response = await fetch(`${target.pathname}${target.search}`) // NOSONAR
   } catch (error) {
-    enterMaintenance()
+    // Only a network failure (TypeError) means the backend is not listening.
+    // An AbortError is a request the caller cancelled (a superseded query, a
+    // component unmount) and must not bounce the user out of a form.
+    if (error instanceof TypeError) enterMaintenance()
     throw error
   }
   if (response.ok) return response
   if (response.status === 503 && (await hasMaintenancePayload(response))) {
     enterMaintenance()
     throw new MaintenanceModeError(`${label} is in maintenance`)
+  }
+  if (isGatewayUnavailable(response.status)) {
+    // The SPA is served by nginx, so a closed backend port reaches the browser
+    // as a gateway error, not as a network failure. Before the backend binds
+    // that is exactly the maintenance window; after it, the page's own poll
+    // will report whether a window is really active.
+    enterMaintenance()
+    throw new MaintenanceModeError(`${label} is unreachable (${response.status})`)
   }
   throw new Error(`${label} responded with ${response.status}`)
 }

@@ -67,9 +67,9 @@ use crate::adapter::driving::rest::dto::ErrorResponseDto;
 pub use crate::adapter::driving::rest::handlers::{AppState, RestServices};
 use crate::adapter::driving::rest::handlers::{
     cancel_job, clear_persistent_state, delete_persistent_state_entry, get_api_root,
-    get_channel_by_id, get_counting_station_by_id, get_data_source_by_id, get_health_live,
-    get_health_providers, get_health_ready, get_job_by_id, get_maintenance, get_measurement_by_id,
-    get_opendata_global_daily_file, get_opendata_global_daily_index,
+    get_channel_by_id, get_counting_station_by_id, get_data_source_by_id, get_health,
+    get_health_live, get_health_providers, get_health_ready, get_job_by_id, get_maintenance,
+    get_measurement_by_id, get_opendata_global_daily_file, get_opendata_global_daily_index,
     get_opendata_global_daily_year, get_opendata_global_monthly_file,
     get_opendata_global_monthly_index, get_opendata_global_monthly_period,
     get_opendata_measurements, get_opendata_measurements_metadata, get_opendata_metadata,
@@ -370,6 +370,7 @@ fn rest_read_router() -> Router<AppState> {
         )
         .route("/api/v1/jobs", get(list_jobs))
         .route("/api/v1/jobs/{id}", get(get_job_by_id))
+        .route("/health", get(get_health))
         .route("/health/live", get(get_health_live))
         .route("/health/ready", get(get_health_ready))
         .route("/health/providers", get(get_health_providers))

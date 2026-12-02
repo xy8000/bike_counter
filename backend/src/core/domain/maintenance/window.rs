@@ -7,8 +7,14 @@
 //!
 //! - at most one step is `Running`;
 //! - a step can only run after every earlier step is `Done`;
-//! - `Done`/`Failed` can only be reached from `Running`;
+//! - `Done`/`Failed` can only be reached from `Running`, except for
+//!   [`MaintenanceWindow::mark_already_applied`], which reconciles a step that
+//!   another run completed between planning and taking the migration lock;
 //! - a failed step blocks every later transition until the process exits;
+//! - `last_validated_at` is written **only** by [`MaintenanceWindow::validate`],
+//!   because it means "a heartbeat round trip proved this step still valid".
+//!   Starting or finishing a step does not validate it, so a freshly started
+//!   step reads `null` until the first heartbeat;
 //! - [`MaintenanceWindow::validate`] only ever moves `last_validated_at`
 //!   forward, because it is fed by a real round trip to the database and a
 //!   clock that jumps backwards must not make an old validation look fresh;
@@ -206,7 +212,9 @@ impl MaintenanceWindow {
         let step = &mut self.steps[index];
         step.status = StepStatus::Running;
         step.started_at = Some(now);
-        step.last_validated_at = Some(now);
+        // Deliberately no `last_validated_at` stamp: starting a step proves
+        // nothing about the database. Only `validate` (the heartbeat) may claim
+        // "updated X s ago"; until the first round trip the page says so.
         if self.started_at.is_none() {
             self.started_at = Some(now);
         }
@@ -214,6 +222,9 @@ impl MaintenanceWindow {
     }
 
     /// Marks a running step as done and stamps its finish time.
+    ///
+    /// Does not touch `last_validated_at`: completeness is not a database round
+    /// trip, so a step that was never validated stays unvalidated.
     pub fn mark_done(&mut self, name: &str, now: DateTime<Utc>) -> Result<(), MaintenanceError> {
         self.ensure_active()?;
         let index = self.index_of(name)?;
@@ -223,7 +234,6 @@ impl MaintenanceWindow {
         let step = &mut self.steps[index];
         step.status = StepStatus::Done;
         step.finished_at = Some(now);
-        step.last_validated_at = Some(max_timestamp(step.last_validated_at, now));
         Ok(())
     }
 
@@ -239,6 +249,54 @@ impl MaintenanceWindow {
         step.status = StepStatus::Failed;
         step.finished_at = Some(now);
         Ok(())
+    }
+
+    /// Reconciles a step that the run found already applied under the migration
+    /// lock. The plan is read *before* the lock, so another instance may have
+    /// applied one of the planned migrations in the gap; such a step was never
+    /// run by this process and would otherwise stay `Pending` forever, which
+    /// makes [`finish`](Self::finish) fail after the services were published.
+    ///
+    /// Only a `Pending` step moves to `Done`; a `Done` step is left alone and a
+    /// running or failed step is a real state, not a stale plan. Unknown names
+    /// are ignored because the runner reports every applied migration, most of
+    /// which are not part of this window. Returns whether a step was reconciled.
+    pub fn mark_already_applied(&mut self, name: &str, now: DateTime<Utc>) -> bool {
+        let Some(index) = self.steps.iter().position(|step| step.name == name) else {
+            return false;
+        };
+        let step = &mut self.steps[index];
+        if step.status != StepStatus::Pending {
+            return false;
+        }
+        step.status = StepStatus::Done;
+        step.started_at = Some(now);
+        step.finished_at = Some(now);
+        true
+    }
+
+    /// Fails the first step that has not completed yet, without requiring it to
+    /// be running: a run that dies before refinery yields its first migration
+    /// (connect, advisory lock, applied-migrations read) must report a failed
+    /// step instead of leaving the whole list `Pending` for the grace period.
+    /// Returns the failed step's name, or `None` when every step is done.
+    pub fn fail_first_unfinished(
+        &mut self,
+        now: DateTime<Utc>,
+    ) -> Result<Option<String>, MaintenanceError> {
+        self.ensure_active()?;
+        let Some(index) = self
+            .steps
+            .iter()
+            .position(|step| step.status != StepStatus::Done)
+        else {
+            return Ok(None);
+        };
+        let step = &mut self.steps[index];
+        let name = step.name.clone();
+        step.status = StepStatus::Failed;
+        step.finished_at = Some(now);
+        Ok(Some(name))
     }
 
     /// Moves the running step's `last_validated_at` forward. A no-op between
@@ -378,7 +436,12 @@ mod tests {
         let current = window.current().expect("a running step");
         assert_eq!(current.name, "connect");
         assert_eq!(current.started_at, Some(at(10)));
-        assert_eq!(current.last_validated_at, Some(at(10)));
+        // Starting a step is not a database round trip: the page must show
+        // "waiting for the first check" until the heartbeat validates it.
+        assert_eq!(current.last_validated_at, None);
+
+        window.validate(at(12));
+        assert_eq!(window.current().unwrap().last_validated_at, Some(at(12)));
     }
 
     #[test]
@@ -428,7 +491,10 @@ mod tests {
         let connect = &window.steps()[0];
         assert_eq!(connect.status, StepStatus::Done);
         assert_eq!(connect.finished_at, Some(at(2)));
-        assert_eq!(connect.last_validated_at, Some(at(2)));
+        assert_eq!(
+            connect.last_validated_at, None,
+            "completing a step is not a database round trip"
+        );
 
         window
             .mark_running("V33__measurements_id_bigint", at(3))
@@ -460,7 +526,102 @@ mod tests {
         window.mark_done("connect", at(1)).unwrap();
 
         window.validate(at(2));
-        assert_eq!(window.steps()[0].last_validated_at, Some(at(1)));
+        assert_eq!(
+            window.steps()[0].last_validated_at,
+            None,
+            "a done step that was never validated stays unvalidated"
+        );
+    }
+
+    #[test]
+    fn only_validate_writes_last_validated_at() {
+        let mut window = planned();
+        window.mark_running("connect", at(0)).unwrap();
+        window.mark_done("connect", at(1)).unwrap();
+        window
+            .mark_running("V33__measurements_id_bigint", at(2))
+            .unwrap();
+
+        assert!(
+            window
+                .steps()
+                .iter()
+                .all(|step| step.last_validated_at.is_none())
+        );
+
+        window.validate(at(4));
+        assert_eq!(window.steps()[1].last_validated_at, Some(at(4)));
+        assert_eq!(
+            window.steps()[0].last_validated_at,
+            None,
+            "validation only touches the running step"
+        );
+    }
+
+    #[test]
+    fn an_already_applied_step_is_reconciled_to_done() {
+        let mut window = planned();
+        window.mark_running("connect", at(0)).unwrap();
+        window.mark_done("connect", at(1)).unwrap();
+
+        // Another instance applied the migration between the pre-lock plan and
+        // the run: the step never runs here but must be done, or finish()
+        // fails after the services were published.
+        assert!(window.mark_already_applied("V33__measurements_id_bigint", at(2)));
+        assert!(window.mark_already_applied("V34__measurements_id_swap", at(3)));
+        assert!(
+            !window.mark_already_applied("V99__not_in_the_plan", at(3)),
+            "unknown names are ignored"
+        );
+        assert_eq!(window.steps()[1].status, StepStatus::Done);
+        assert_eq!(window.steps()[2].status, StepStatus::Done);
+
+        window
+            .finish(at(4))
+            .expect("a reconciled window can finish");
+        assert!(!window.is_active());
+    }
+
+    #[test]
+    fn reconciliation_never_rewrites_a_running_step() {
+        let mut window = planned();
+        window.mark_running("connect", at(0)).unwrap();
+
+        assert!(!window.mark_already_applied("connect", at(1)));
+        assert_eq!(window.steps()[0].status, StepStatus::Running);
+    }
+
+    #[test]
+    fn the_first_unfinished_step_can_be_failed_before_it_runs() {
+        let mut window = planned();
+        window.mark_running("connect", at(0)).unwrap();
+        window.mark_done("connect", at(1)).unwrap();
+
+        assert_eq!(
+            window.fail_first_unfinished(at(2)).unwrap().as_deref(),
+            Some("V33__measurements_id_bigint")
+        );
+        assert_eq!(window.steps()[1].status, StepStatus::Failed);
+        assert_eq!(window.steps()[1].finished_at, Some(at(2)));
+        assert!(window.finish(at(3)).is_err());
+    }
+
+    #[test]
+    fn failing_the_first_unfinished_step_is_a_no_op_when_all_are_done() {
+        let mut window = planned();
+        for (index, name) in [
+            "connect",
+            "V33__measurements_id_bigint",
+            "V34__measurements_id_swap",
+        ]
+        .iter()
+        .enumerate()
+        {
+            window.mark_running(name, at(index as i64)).unwrap();
+            window.mark_done(name, at(index as i64 + 1)).unwrap();
+        }
+
+        assert_eq!(window.fail_first_unfinished(at(9)).unwrap(), None);
     }
 
     #[test]
@@ -521,6 +682,7 @@ mod tests {
         window
             .mark_running("V33__measurements_id_bigint", at(2))
             .unwrap();
+        window.validate(at(4));
 
         let view = window.view(at(9));
 
@@ -529,7 +691,7 @@ mod tests {
         assert_eq!(view.observed_at, at(9));
         let statuses: Vec<&str> = view.steps.iter().map(|step| step.status).collect();
         assert_eq!(statuses, vec!["done", "running", "pending"]);
-        assert_eq!(view.steps[1].last_validated_at, Some(at(2)));
+        assert_eq!(view.steps[1].last_validated_at, Some(at(4)));
     }
 
     #[test]

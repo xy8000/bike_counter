@@ -221,18 +221,46 @@ docker compose -f "${COMPOSE_FILE}" -f "${COMPOSE_OVERRIDE}" exec -T db psql -U 
   || echo "warning: could not mark Gartenstraße inactive"
 
 echo "--- Waiting for the seeded counting stations per city"
+
+# Succeeds only when $1 is a JSON object whose `items` array holds at least one
+# entry. A maintenance 503 body, an empty list, an HTML error page or an empty
+# response all fail: the old `curl --fail | grep -v '"items":[]'` treated a
+# failed request as "not empty" and declared the import done.
+payload_has_items() {
+  python3 -c 'import json, sys
+try:
+    payload = json.loads(sys.argv[1])
+except (json.JSONDecodeError, ValueError):
+    sys.exit(1)
+items = payload.get("items") if isinstance(payload, dict) else None
+sys.exit(0 if isinstance(items, list) and items else 1)' "$1"
+}
+
 for city in "${!CITY_BBOX[@]}"; do
   IMPORTED=0
+  STATUS=""
+  BODY=""
   for _ in $(seq 1 120); do
-    if curl --fail --silent "${FRONTEND_URL}/api/bff/stations?${CITY_BBOX[$city]}" | grep -q '"items":\[\]'; then
-      sleep 2
-    else
+    # Capture status and body separately instead of `curl --fail`: the
+    # maintenance gate answers 503 with `{"maintenance": true}`, which --fail
+    # turns into a non-zero exit and the loop would break with IMPORTED=1.
+    RESPONSE="$(curl --silent --show-error --max-time 10 \
+      --write-out $'\n%{http_code}' \
+      "${FRONTEND_URL}/api/bff/stations?${CITY_BBOX[$city]}" 2>/dev/null || true)"
+    STATUS="${RESPONSE##*$'\n'}"
+    BODY="${RESPONSE%$'\n'*}"
+    if [[ "${STATUS}" == "200" ]] && payload_has_items "${BODY}"; then
       IMPORTED=1
       break
     fi
+    sleep 2
   done
   if [[ "${IMPORTED}" -ne 1 ]]; then
-    echo "ERROR: no seeded counting stations for ${city} (${FRONTEND_URL}/api/bff/stations?${CITY_BBOX[$city]})" >&2
+    echo "ERROR: no seeded counting stations for ${city} (${FRONTEND_URL}/api/bff/stations?${CITY_BBOX[$city]}), last HTTP status: ${STATUS:-none}" >&2
+    if [[ "${BODY}" == *'"maintenance":true'* ]]; then
+      echo "ERROR: the backend is still in its maintenance window; the migration did not finish in time" >&2
+      echo "ERROR: maintenance payload: ${BODY}" >&2
+    fi
     docker compose -f "${COMPOSE_FILE}" logs backend 2>/dev/null | tail -n 40 || true
     exit 1
   fi

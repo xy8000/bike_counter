@@ -30,6 +30,8 @@ fn active_window() -> Arc<MaintenanceService> {
     service.begin_step("connect").unwrap();
     service.complete_step("connect").unwrap();
     service.begin_step("V33__measurements_id_bigint").unwrap();
+    // One heartbeat: `lastValidatedAt` is only ever written by validate().
+    service.validate();
     service
 }
 
@@ -89,8 +91,35 @@ async fn the_maintenance_endpoint_names_the_running_step_and_its_validation() {
 }
 
 #[tokio::test]
+async fn a_freshly_started_step_reports_no_validation_until_a_heartbeat() {
+    let service =
+        Arc::new(MaintenanceService::plan(vec!["connect".to_string()]).expect("a unique plan"));
+    service.begin_step("connect").unwrap();
+    let app = TestApp::with_maintenance(service.clone());
+
+    let (status, body) = app.get_json(MAINTENANCE_PATH).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["steps"][0]["status"], "running");
+    assert!(
+        body["steps"][0]["lastValidatedAt"].is_null(),
+        "starting a step must not claim it was validated: {body}"
+    );
+
+    service.validate();
+    let (_, body) = app.get_json(MAINTENANCE_PATH).await;
+    assert!(body["steps"][0]["lastValidatedAt"].is_string());
+}
+
+#[tokio::test]
 async fn the_health_routes_are_answered_while_the_window_is_active() {
     let app = TestApp::with_maintenance(active_window());
+
+    // `/health` is public during the window, so the published router must
+    // actually register it: a missing alias would flip 200 (gate) to 404 after
+    // publish.
+    let (health, health_body) = app.get_json("/health").await;
+    assert_eq!(health, StatusCode::OK);
+    assert_eq!(health_body["status"], "up");
 
     let (live, live_body) = app.get_json("/health/live").await;
     assert_eq!(live, StatusCode::OK);
@@ -212,6 +241,10 @@ async fn the_bootstrap_gate_answers_the_contract_over_tcp() {
         maintenance.contains("\"status\":\"running\""),
         "got: {maintenance}"
     );
+
+    let health = get(addr, "/health").await;
+    assert!(health.starts_with("HTTP/1.1 200"), "got: {health}");
+    assert!(health.contains("\"status\":\"up\""), "got: {health}");
 }
 
 #[tokio::test]

@@ -35,9 +35,9 @@ use crate::adapter::driving::rest::dto::{
 use crate::adapter::driving::rest::handlers::{
     __path_cancel_job, __path_clear_persistent_state, __path_delete_persistent_state_entry,
     __path_get_api_root, __path_get_channel_by_id, __path_get_counting_station_by_id,
-    __path_get_data_source_by_id, __path_get_health_live, __path_get_health_providers,
-    __path_get_health_ready, __path_get_job_by_id, __path_get_maintenance,
-    __path_get_measurement_by_id, __path_get_opendata_global_daily_file,
+    __path_get_data_source_by_id, __path_get_health, __path_get_health_live,
+    __path_get_health_providers, __path_get_health_ready, __path_get_job_by_id,
+    __path_get_maintenance, __path_get_measurement_by_id, __path_get_opendata_global_daily_file,
     __path_get_opendata_global_daily_index, __path_get_opendata_global_daily_year,
     __path_get_opendata_global_monthly_file, __path_get_opendata_global_monthly_index,
     __path_get_opendata_global_monthly_period, __path_get_opendata_measurements,
@@ -124,6 +124,7 @@ use crate::adapter::driving::rest::handlers::{
         get_health_live,
         get_health_ready,
         get_health_providers,
+        get_health,
         get_maintenance,
     ),
     components(

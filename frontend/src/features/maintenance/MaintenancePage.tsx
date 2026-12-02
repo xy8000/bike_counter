@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -47,10 +47,18 @@ export function MaintenancePage({
   const [state, setState] = useState<SnapshotState | null>(null)
   const [error, setError] = useState(false)
   const [now, setNow] = useState(() => Date.now())
-  // Read once: the wrapper stashes the URL the user asked for before the
-  // redirect, and a reload of `/maintenance` then has no return target (the
-  // button falls back to the app root).
-  const [returnUrl] = useState(() => takeMaintenanceReturnUrl())
+  const [returnUrl, setReturnUrl] = useState<string | null>(null)
+  // Read the stashed URL in an effect, not in a `useState` initializer: React
+  // StrictMode invokes render/initializers twice in development, and the first
+  // `takeMaintenanceReturnUrl` already removed the key, so the second call
+  // would hand back `null` and silently lose the target. The ref makes the
+  // effect idempotent across StrictMode's mount/unmount/mount cycle too.
+  const hasReadReturnUrl = useRef(false)
+  useEffect(() => {
+    if (hasReadReturnUrl.current) return
+    hasReadReturnUrl.current = true
+    setReturnUrl(takeMaintenanceReturnUrl())
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -137,14 +145,22 @@ export function MaintenancePage({
                       <div className="truncate font-mono text-sm" title={step.name}>
                         {step.name}
                       </div>
-                      {step.status === 'running' && age !== null && (
-                        <div
-                          data-testid="maintenance-age"
-                          className="text-xs text-muted-foreground"
-                        >
-                          updated {age} s ago
-                        </div>
-                      )}
+                      {step.status === 'running' &&
+                        (age !== null ? (
+                          <div
+                            data-testid="maintenance-age"
+                            className="text-xs text-muted-foreground"
+                          >
+                            updated {age} s ago
+                          </div>
+                        ) : (
+                          <div
+                            data-testid="maintenance-waiting"
+                            className="text-xs text-muted-foreground"
+                          >
+                            waiting for the first check
+                          </div>
+                        ))}
                     </div>
                     <Badge variant={badgeVariant(step.status)}>{STEP_LABEL[step.status]}</Badge>
                   </li>

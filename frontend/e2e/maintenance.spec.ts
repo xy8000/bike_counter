@@ -106,3 +106,58 @@ test('a migration window shows the running step, updates its age and returns to 
   await expect(page).toHaveURL(/\/data-sources$/, { timeout: 20_000 })
   await expect(page.getByTestId('maintenance-page')).toHaveCount(0)
 })
+
+test('a 502 from the edge proxy before the backend binds also enters the maintenance page', async ({
+  page,
+}) => {
+  // Compose starts nginx with `depends_on: service_started`, so in the seconds
+  // before the backend binds nginx answers 502 (HTML, no maintenance payload).
+  // The wrapper must treat it as the window just like the gate's 503.
+  const gate = async (route: Route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/v1/maintenance') {
+      const now = Date.now()
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          active: true,
+          startedAt: new Date(now - 60_000).toISOString(),
+          serverTime: new Date(now).toISOString(),
+          steps: [
+            {
+              name: 'connect',
+              status: 'done',
+              startedAt: new Date(now - 60_000).toISOString(),
+              finishedAt: new Date(now - 59_000).toISOString(),
+              lastValidatedAt: new Date(now - 1_000).toISOString(),
+            },
+            {
+              name: 'V33__measurements_id_bigint',
+              status: 'running',
+              startedAt: new Date(now - 50_000).toISOString(),
+              finishedAt: null,
+              lastValidatedAt: null,
+            },
+          ],
+        }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 502,
+      contentType: 'text/html',
+      body: '<html><body>502 Bad Gateway</body></html>',
+    })
+  }
+
+  await page.route('**/api/v1/**', gate)
+  await page.route('**/api/bff/**', gate)
+
+  await page.goto('/data-sources', { waitUntil: 'domcontentloaded' })
+
+  await expect(page).toHaveURL(/\/maintenance$/)
+  await expect(page.getByTestId('maintenance-page')).toBeVisible()
+  // No heartbeat has been claimed, so the running step must say it is waiting.
+  await expect(page.getByTestId('maintenance-waiting')).toHaveText('waiting for the first check')
+})
