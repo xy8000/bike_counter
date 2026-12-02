@@ -8,6 +8,7 @@ pub mod database_storage;
 pub mod error;
 pub mod health;
 pub mod jobs;
+pub mod maintenance;
 pub mod measurements;
 pub mod opendata;
 pub mod station_analytics;

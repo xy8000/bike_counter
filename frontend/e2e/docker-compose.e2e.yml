@@ -10,9 +10,11 @@
 #     override is no longer required for offline operation, but it keeps the e2e
 #     boot check independent of the database (data comes from the seed; the
 #     scheduled background jobs are disabled via `scheduled_jobs_enabled = false`
-#     in the temporary config written by ../scripts/e2e-playwright.sh; the HTTP
-#     server only binds after migrations + tiles + startup sync, so a healthy
-#     `/health/live` already implies those are done).
+#     in the temporary config written by ../scripts/e2e-playwright.sh). The
+#     listener now binds before the migrations (the maintenance gate answers
+#     while they run), so a healthy `/health/live` no longer implies the startup
+#     sync finished — the script still waits for the seeded stations before it
+#     runs the specs.
 #
 # The e2e run is isolated from the development data: `db` and `garage` use the
 # dedicated `postgres_data_e2e` / `garage_meta_e2e` / `garage_data_e2e` volumes

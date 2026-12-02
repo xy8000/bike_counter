@@ -116,13 +116,12 @@ services:
     container_name: bike_counter_frontend
     restart: unless-stopped
     depends_on:
-      # Wait for the backend to be fully ready. The backend reports ready (and
-      # starts its HTTP server) once the database is migrated and the startup
-      # sync is done — the basemap is built in the background afterwards. The
-      # frontend starts immediately and shows a loading state until
-      # tiles/map.pmtiles appears in the shared ./tiles mount.
+      # Start as soon as the backend container is up, not only once it is
+      # healthy: the backend binds its listener before the migrations run and
+      # answers `/api/v1/maintenance` while they do, so nginx must serve the SPA
+      # so it can show the maintenance page during a long migration.
       backend:
-        condition: service_healthy
+        condition: service_started
     volumes:
       - ./tiles:/usr/share/nginx/html/tiles:ro
     ports:

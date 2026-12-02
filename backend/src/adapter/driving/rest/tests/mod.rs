@@ -24,6 +24,7 @@ pub mod dto;
 pub mod fixtures;
 pub mod health;
 pub mod jobs;
+pub mod maintenance;
 pub mod measurements;
 pub mod messages;
 pub mod middleware;
@@ -45,6 +46,7 @@ use uuid::Uuid;
 use crate::adapter::driving::rest::{RestApiAdapter, RestApiConfig, RestServices};
 use crate::core::application::counting_station_service::CountingStationService;
 use crate::core::application::database_storage_service::DatabaseStorageService;
+use crate::core::application::maintenance_service::MaintenanceService;
 use crate::core::application::persistent_state_service::PersistentStateService;
 use crate::core::application::provider_health_cache::ProviderHealthCache;
 use crate::core::application::provider_message_service::ProviderMessageService;
@@ -110,6 +112,7 @@ impl RestServices {
             asset_storage: sample_asset_storage(),
             opendata_service: sample_opendata_service(),
             opendata_storage: sample_opendata_storage(),
+            maintenance_status: Arc::new(MaintenanceService::idle()),
         }
     }
 
@@ -182,6 +185,11 @@ impl RestServices {
     ) -> Self {
         self.opendata_service = service;
         self.opendata_storage = storage;
+        self
+    }
+
+    fn with_maintenance(mut self, service: Arc<MaintenanceService>) -> Self {
+        self.maintenance_status = service;
         self
     }
 }
@@ -375,6 +383,15 @@ impl TestApp {
     ) -> Self {
         Self::with_services(
             RestServices::for_tests().with_opendata(opendata_service, opendata_storage),
+            RestApiConfig::default(),
+        )
+    }
+
+    /// Builds a read-only router with a custom maintenance window (used by the
+    /// gate tests: active windows answer 503 on data routes).
+    pub fn with_maintenance(maintenance: Arc<MaintenanceService>) -> Self {
+        Self::with_services(
+            RestServices::for_tests().with_maintenance(maintenance),
             RestApiConfig::default(),
         )
     }

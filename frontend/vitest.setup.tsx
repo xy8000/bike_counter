@@ -15,8 +15,14 @@ import '@testing-library/jest-dom/vitest'
 import { afterEach, vi } from 'vitest'
 import { cleanup } from '@testing-library/react'
 import { useEffect, type ReactNode } from 'react'
+import { maintenanceNavigation } from './src/lib/maintenance'
 
 // jsdom shims ---------------------------------------------------------------
+
+// The maintenance redirect must not actually navigate in the unit suite: jsdom
+// has no app shell to load and only logs "Not implemented". Tests that assert
+// the redirect spy on this same seam.
+maintenanceNavigation.navigate = () => {}
 
 // matchMedia: the basemap-style hook and some Radix internals read it.
 Object.defineProperty(window, 'matchMedia', {

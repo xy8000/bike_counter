@@ -5,6 +5,7 @@ import { StationDetail } from './features/stationDetail/StationDetail'
 import { StationsSummary } from './features/stationsSummary/StationsSummary'
 import { DataSourceDetail } from './features/dataSources/DataSourceDetail'
 import { DataSourcesList } from './features/dataSources/DataSourcesList'
+import { MaintenancePage } from './features/maintenance/MaintenancePage'
 
 /// Route table. The map is the app root; `/stations/:stationId` is the
 /// counting-station detail page and `/summary` aggregates the currently visible
@@ -19,6 +20,7 @@ export default function App() {
         <Route path="/summary" element={<StationsSummary />} />
         <Route path="/data-sources" element={<DataSourcesList />} />
         <Route path="/data-sources/:dataSourceId" element={<DataSourceDetail />} />
+        <Route path="/maintenance" element={<MaintenancePage />} />
       </Routes>
     </TrendSettingsProvider>
   )

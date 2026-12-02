@@ -28,13 +28,13 @@
 pub mod admin_auth;
 pub mod dto;
 pub mod handlers;
+pub mod maintenance;
 pub mod openapi;
 
 #[cfg(test)]
 mod tests;
 
 use std::any::Any;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -68,7 +68,7 @@ pub use crate::adapter::driving::rest::handlers::{AppState, RestServices};
 use crate::adapter::driving::rest::handlers::{
     cancel_job, clear_persistent_state, delete_persistent_state_entry, get_api_root,
     get_channel_by_id, get_counting_station_by_id, get_data_source_by_id, get_health_live,
-    get_health_providers, get_health_ready, get_job_by_id, get_measurement_by_id,
+    get_health_providers, get_health_ready, get_job_by_id, get_maintenance, get_measurement_by_id,
     get_opendata_global_daily_file, get_opendata_global_daily_index,
     get_opendata_global_daily_year, get_opendata_global_monthly_file,
     get_opendata_global_monthly_index, get_opendata_global_monthly_period,
@@ -82,6 +82,7 @@ use crate::adapter::driving::rest::handlers::{
     list_opendata_stations, list_opendata_stations_geojson, list_provider_messages,
     patch_counting_station, put_persistent_state_entry, reset_imported_until,
 };
+use crate::adapter::driving::rest::maintenance::{MAINTENANCE_PATH, maintenance_gate};
 use crate::adapter::driving::rest::openapi::ApiDoc;
 
 /// Request-id header generated when absent and echoed on every response.
@@ -195,8 +196,12 @@ impl RestApiAdapter {
 
         // The state is applied before the layers so every surface shares one
         // policy stack and the result is a `Router<()>`.
+        let maintenance_status = app_state.maintenance_status.clone();
         router
             .with_state(app_state)
+            // Innermost layer: a gated 503 still carries the request id and the
+            // trace span, and only the routes that are not public answer it.
+            .layer(from_fn_with_state(maintenance_status, maintenance_gate))
             .layer(ConcurrencyLimitLayer::new(config.max_concurrent_requests()))
             .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT_BYTES))
             .layer(CatchPanicLayer::custom(handle_panic))
@@ -229,11 +234,6 @@ impl RestApiAdapter {
                 HeaderName::from_static(REQUEST_ID_HEADER),
                 MakeRequestUuid,
             ))
-    }
-
-    pub async fn run(&self, addr: SocketAddr) -> Result<(), std::io::Error> {
-        let listener = tokio::net::TcpListener::bind(addr).await?;
-        axum::serve(listener, self.router()).await
     }
 }
 
@@ -347,6 +347,7 @@ fn bff_router() -> Router<AppState> {
 fn rest_read_router() -> Router<AppState> {
     Router::new()
         .route("/api/v1", get(get_api_root))
+        .route(MAINTENANCE_PATH, get(get_maintenance))
         .route("/api/v1/counting-stations", get(list_counting_stations))
         .route(
             "/api/v1/counting-stations/{id}",
