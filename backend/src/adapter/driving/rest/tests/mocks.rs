@@ -230,7 +230,7 @@ impl MeasurementRepository for MockMeasurementRepository {
             .iter()
             .find(|measurement| measurement.id.0 == id.0)
             .cloned()
-            .ok_or(DomainError::NotFound(id.0))
+            .ok_or(DomainError::MeasurementNotFound(id.0))
     }
 
     fn find_by_channel_id(

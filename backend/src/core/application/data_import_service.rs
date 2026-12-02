@@ -674,7 +674,7 @@ fn to_measurements(records: Vec<MeasurementRecord>, channel_id: Uuid) -> Vec<Mea
     records
         .into_iter()
         .map(|record| Measurement {
-            id: measurement_vo::Id(Uuid::new_v4()),
+            id: measurement_vo::Id(0),
             channel_id: measurement_vo::ChannelId(channel_id),
             value: measurement_vo::Value(record.value),
             timestamp: measurement_vo::Timestamp(record.timestamp),
@@ -1232,7 +1232,7 @@ mod tests {
                 .iter()
                 .find(|m| m.id.0 == id.0)
                 .cloned()
-                .ok_or(DomainError::NotFound(id.0))
+                .ok_or(DomainError::MeasurementNotFound(id.0))
         }
 
         fn find_by_channel_id(

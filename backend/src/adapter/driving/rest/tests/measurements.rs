@@ -2,8 +2,8 @@
 
 use axum::http::StatusCode;
 
-use crate::adapter::driving::rest::tests::fixtures::{CHANNEL_ID_A, MEASUREMENT_ID_A, UNKNOWN_ID};
-use crate::adapter::driving::rest::tests::{TestApp, assert_not_found};
+use crate::adapter::driving::rest::tests::TestApp;
+use crate::adapter::driving::rest::tests::fixtures::{CHANNEL_ID_A, MEASUREMENT_ID_A};
 
 #[tokio::test]
 async fn list_returns_all_measurements_with_links() {
@@ -15,7 +15,7 @@ async fn list_returns_all_measurements_with_links() {
     assert_eq!(items.len(), 2);
 
     let first = &items[0];
-    assert_eq!(first["id"], MEASUREMENT_ID_A.to_string());
+    assert_eq!(first["id"], MEASUREMENT_ID_A);
     assert_eq!(first["channel_id"], CHANNEL_ID_A.to_string());
     assert_eq!(first["value"], 42);
     assert_eq!(first["timestamp"], "2024-01-01T12:00:00Z");
@@ -109,7 +109,7 @@ async fn raw_list_returns_plain_measurements_without_links() {
     assert_eq!(items.len(), 2);
 
     let first = &items[0];
-    assert_eq!(first["id"], MEASUREMENT_ID_A.to_string());
+    assert_eq!(first["id"], MEASUREMENT_ID_A);
     assert_eq!(first["channel_id"], CHANNEL_ID_A.to_string());
     assert_eq!(first["value"], 42);
     assert_eq!(first["timestamp"], "2024-01-01T12:00:00Z");
@@ -141,7 +141,7 @@ async fn get_by_id_returns_single_measurement() {
         .await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["id"], MEASUREMENT_ID_A.to_string());
+    assert_eq!(body["id"], MEASUREMENT_ID_A);
     assert_eq!(body["value"], 42);
     assert_eq!(
         body["_links"]["self"]["href"],
@@ -152,5 +152,12 @@ async fn get_by_id_returns_single_measurement() {
 #[tokio::test]
 async fn get_by_unknown_id_returns_404() {
     let app = TestApp::new();
-    assert_not_found(&app, "/api/v1/measurements", UNKNOWN_ID).await;
+    // Measurement ids are numeric now, so an unknown id is a number no row carries
+    // (a UUID in the path would be rejected by the extractor with a 400).
+    let (status, body) = app.get_json("/api/v1/measurements/999999999").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        body["error"], "Entity with id 999999999 not found",
+        "the 404 names the id it looked for"
+    );
 }

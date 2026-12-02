@@ -84,7 +84,7 @@ mod tests {
                 .iter()
                 .find(|measurement| measurement.id.0 == id.0)
                 .cloned()
-                .ok_or(DomainError::NotFound(id.0))
+                .ok_or(DomainError::MeasurementNotFound(id.0))
         }
 
         fn find_by_channel_id(
@@ -224,7 +224,7 @@ mod tests {
         }
     }
 
-    fn measurement(id: Uuid, channel_id: Uuid, value: i64) -> Measurement {
+    fn measurement(id: i64, channel_id: Uuid, value: i64) -> Measurement {
         Measurement {
             id: measurement_vo::Id(id),
             value: measurement_vo::Value(value),
@@ -238,8 +238,8 @@ mod tests {
     fn service() -> MeasurementService {
         MeasurementService::new(Arc::new(MemoryMeasurementRepository {
             measurements: vec![
-                measurement(Uuid::from_u128(0x21), Uuid::from_u128(0x11), 1),
-                measurement(Uuid::from_u128(0x22), Uuid::from_u128(0x12), 2),
+                measurement(0x21, Uuid::from_u128(0x11), 1),
+                measurement(0x22, Uuid::from_u128(0x12), 2),
             ],
         }))
     }
@@ -280,17 +280,15 @@ mod tests {
 
     #[test]
     fn find_by_id_returns_the_measurement() {
-        let measurement = service()
-            .find_by_id(measurement_vo::Id(Uuid::from_u128(0x21)))
-            .unwrap();
+        let measurement = service().find_by_id(measurement_vo::Id(0x21)).unwrap();
         assert_eq!(measurement.value.0, 1);
     }
 
     #[test]
     fn find_by_unknown_id_is_not_found() {
         assert!(matches!(
-            service().find_by_id(measurement_vo::Id(Uuid::from_u128(0x99))),
-            Err(DomainError::NotFound(_))
+            service().find_by_id(measurement_vo::Id(0x99)),
+            Err(DomainError::MeasurementNotFound(_))
         ));
     }
 }

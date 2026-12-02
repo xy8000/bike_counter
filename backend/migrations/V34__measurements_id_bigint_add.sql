@@ -1,0 +1,30 @@
+-- V34 — add the bigint identity column that becomes the measurement id in V35.
+--
+-- Cost: full table rewrite (~13 GB heap; the three remaining indexes are rebuilt
+--   from the new heap too). ACCESS EXCLUSIVE on `measurements` for the whole
+--   rewrite — this is the step the maintenance window exists for.
+-- Reversible: yes. `ALTER TABLE measurements DROP COLUMN measurement_id;` drops
+--   the column together with its sequence and is catalog-only, because the
+--   rewrite already compacted the heap. The UUID `id` is untouched until V35.
+--
+-- Why a rewrite: a column with a volatile default (`nextval`, which is what an
+-- identity is) cannot be added without materializing a value for every existing
+-- row, so Postgres copies the heap and calls `nextval` once per row in heap
+-- order. That yields sequential, unique values 1..N and leaves the sequence
+-- positioned at N, so the next insert continues at N+1.
+--
+-- Why the overlap trigger and the unique key stay satisfied: the rewrite is not
+-- INSERT/UPDATE DML, so `measurements_no_overlap` does not fire for the copied
+-- rows, and the unique key is rebuilt from the copied (unchanged) key columns
+-- (channel_id, timestamp, resolution_seconds). The guard only ever reads
+-- `channel_id`, `timestamp`, `resolution_seconds` and `interval_end`, none of
+-- which this migration touches.
+--
+-- Why no row can miss a value and no duplicate can appear: identity implies
+-- NOT NULL, so every copied row gets a value from the same sequence in the same
+-- transaction; the column is the sequence's only writer and ACCESS EXCLUSIVE
+-- blocks concurrent inserts for the duration of the rewrite. `nextval` is
+-- non-transactional, so a failed V34 burns sequence values but can never hand
+-- out one twice.
+ALTER TABLE measurements
+    ADD COLUMN measurement_id BIGINT GENERATED ALWAYS AS IDENTITY;

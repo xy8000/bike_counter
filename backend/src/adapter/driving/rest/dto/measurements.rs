@@ -10,7 +10,9 @@ use crate::core::domain::measurements::measurement::Measurement;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MeasurementDto {
-    pub id: Uuid,
+    /// Surrogate row id (`bigint` identity). Not a foreign key; exposed only so a
+    /// single row can be addressed by `GET /api/v1/measurements/{id}`.
+    pub id: i64,
     pub channel_id: Uuid,
     pub value: i64,
     pub timestamp: DateTime<Utc>,
@@ -50,7 +52,7 @@ impl From<Measurement> for MeasurementDto {
 /// endpoint for bulk scraping.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct RawMeasurementDto {
-    pub id: Uuid,
+    pub id: i64,
     pub channel_id: Uuid,
     pub value: i64,
     pub timestamp: DateTime<Utc>,

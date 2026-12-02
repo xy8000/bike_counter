@@ -72,7 +72,7 @@ fn channel(id: u128, station_id: u128, name: &str) -> Channel {
 
 fn measurement(channel_id: u128, value: i64, when: DateTime<Utc>) -> Measurement {
     Measurement {
-        id: measurement_vo::Id(Uuid::new_v4()),
+        id: measurement_vo::Id(0),
         value: measurement_vo::Value(value),
         channel_id: measurement_vo::ChannelId(Uuid::from_u128(channel_id)),
         timestamp: measurement_vo::Timestamp(when),

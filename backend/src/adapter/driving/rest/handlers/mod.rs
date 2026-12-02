@@ -107,6 +107,12 @@ pub(crate) fn map_domain_error(error: DomainError) -> (StatusCode, Json<ErrorRes
                 error: format!("Entity with id {} not found", id),
             }),
         ),
+        DomainError::MeasurementNotFound(id) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponseDto {
+                error: format!("Entity with id {} not found", id),
+            }),
+        ),
         // Never leak the raw database/provider error to the client; log it
         // server-side and return a generic message.
         DomainError::Database(err) => {

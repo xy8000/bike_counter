@@ -505,11 +505,10 @@ impl MeasurementRepository for PostgresMeasurementRepository {
             .map_err(|error| DomainError::Database(super::db_error(&error)))?;
         client
             .execute(
-                "INSERT INTO measurements (id, value, channel_id, timestamp, resolution_seconds, interval_end) \
-                 VALUES ($1, $2, $3, $4, $5, $6) \
+                "INSERT INTO measurements (value, channel_id, timestamp, resolution_seconds, interval_end) \
+                 VALUES ($1, $2, $3, $4, $5) \
                  ON CONFLICT (channel_id, timestamp, resolution_seconds) DO NOTHING",
                 &[
-                    &measurement.id.0,
                     &measurement.value.0,
                     &measurement.channel_id.0,
                     &measurement.timestamp.0,
@@ -547,27 +546,25 @@ impl MeasurementRepository for PostgresMeasurementRepository {
                 .iter()
                 .enumerate()
                 .map(|(index, _)| {
-                    let base = index * 6;
+                    let base = index * 5;
                     format!(
-                        "(${}, ${}, ${}, ${}, ${}, ${})",
+                        "(${}, ${}, ${}, ${}, ${})",
                         base + 1,
                         base + 2,
                         base + 3,
                         base + 4,
-                        base + 5,
-                        base + 6
+                        base + 5
                     )
                 })
                 .collect();
             let query = format!(
-                "INSERT INTO measurements (id, value, channel_id, timestamp, resolution_seconds, interval_end) \
+                "INSERT INTO measurements (value, channel_id, timestamp, resolution_seconds, interval_end) \
                  VALUES {} ON CONFLICT (channel_id, timestamp, resolution_seconds) DO NOTHING",
                 placeholders.join(", ")
             );
 
-            let mut params: Vec<&(dyn ToSql + Sync)> = Vec::with_capacity(chunk.len() * 6);
+            let mut params: Vec<&(dyn ToSql + Sync)> = Vec::with_capacity(chunk.len() * 5);
             for measurement in chunk {
-                params.push(&measurement.id.0);
                 params.push(&measurement.value.0);
                 params.push(&measurement.channel_id.0);
                 params.push(&measurement.timestamp.0);
@@ -598,7 +595,7 @@ impl MeasurementRepository for PostgresMeasurementRepository {
                 &[&id.0],
             )
             .map_err(|error| DomainError::Database(super::db_error(&error)))?
-            .ok_or(DomainError::NotFound(id.0))?;
+            .ok_or(DomainError::MeasurementNotFound(id.0))?;
 
         Ok(Measurement {
             id: value_objects::Id(row.get(0)),
@@ -1651,7 +1648,6 @@ mod tests {
             .unwrap();
 
         let first_measurement = measurement(1, 42);
-        let measurement_id = first_measurement.id;
         repository.save(first_measurement).unwrap();
         let inserted = repository.save_batch(vec![measurement(2, 84)]).unwrap();
         assert_eq!(inserted, 1, "the batch must report one inserted row");
@@ -1663,6 +1659,15 @@ mod tests {
             "a duplicate batch must report zero inserted rows"
         );
 
+        // The database generated the id, so read it back instead of assuming the
+        // value the fixture carried.
+        let measurement_id = repository
+            .find_by_channel_id(channel_id())
+            .unwrap()
+            .into_iter()
+            .find(|measurement| measurement.value.0 == 42)
+            .expect("the saved measurement must be readable")
+            .id;
         let stored = repository.find_by_id(measurement_id).unwrap();
 
         assert_eq!(stored.id.0, measurement_id.0);
@@ -1752,7 +1757,7 @@ mod tests {
             )
             .unwrap();
 
-        let batch = (10..30).map(|i| measurement(i, i as i64)).collect();
+        let batch = (10..30).map(|i| measurement(i, i)).collect();
         repository.save_batch(batch).unwrap();
 
         let stored = repository.find_by_channel_id(channel_id()).unwrap();
@@ -1767,8 +1772,8 @@ mod tests {
         // A batch larger than one INSERT statement is written completely: the
         // write is chunked inside a single transaction (see plan 172).
         let overflow = super::MEASUREMENT_INSERT_CHUNK_ROWS + 3;
-        let big_batch = (100u128..(100 + overflow as u128))
-            .map(|i| measurement(i, i as i64))
+        let big_batch = (100i64..(100 + overflow as i64))
+            .map(|i| measurement(i, i))
             .collect();
         let inserted = repository.save_batch(big_batch).unwrap();
         assert_eq!(
@@ -1864,9 +1869,12 @@ mod tests {
         // A partially re-run import must never duplicate (channel_id, timestamp).
         let original = measurement(401, 10);
         repository.save(original.clone()).unwrap();
+        // The database generated the id; the duplicate writes below must not
+        // replace the row that owns it.
+        let first_stored_id = repository.find_by_channel_id(channel_id()).unwrap()[0].id.0;
 
         let duplicate = Measurement {
-            id: value_objects::Id(Uuid::new_v4()),
+            id: value_objects::Id(0),
             ..original.clone()
         };
         repository.save(duplicate.clone()).unwrap();
@@ -1876,7 +1884,7 @@ mod tests {
 
         let stored = repository.find_by_channel_id(channel_id()).unwrap();
         assert_eq!(stored.len(), 1, "the natural key must collapse duplicates");
-        assert_eq!(stored[0].id.0, original.id.0, "the first write wins");
+        assert_eq!(stored[0].id.0, first_stored_id, "the first write wins");
         assert_eq!(stored[0].value.0, 10);
     }
 
@@ -1947,7 +1955,7 @@ mod tests {
         let now = Utc::now();
         repository
             .save(Measurement {
-                id: value_objects::Id(Uuid::new_v4()),
+                id: value_objects::Id(0),
                 value: value_objects::Value(5),
                 channel_id: channel_id(),
                 timestamp: value_objects::Timestamp(now - chrono::Duration::hours(2)),
@@ -1957,7 +1965,7 @@ mod tests {
             .unwrap();
         repository
             .save(Measurement {
-                id: value_objects::Id(Uuid::new_v4()),
+                id: value_objects::Id(0),
                 value: value_objects::Value(100),
                 channel_id: channel_id(),
                 timestamp: value_objects::Timestamp(now - chrono::Duration::hours(48)),
@@ -1967,7 +1975,7 @@ mod tests {
             .unwrap();
         repository
             .save(Measurement {
-                id: value_objects::Id(Uuid::new_v4()),
+                id: value_objects::Id(0),
                 value: value_objects::Value(3),
                 channel_id: channel_id(),
                 timestamp: value_objects::Timestamp(now - chrono::Duration::hours(1)),
@@ -2068,7 +2076,7 @@ mod tests {
         };
         let measurements = vec![
             Measurement {
-                id: value_objects::Id(Uuid::new_v4()),
+                id: value_objects::Id(0),
                 value: value_objects::Value(10),
                 channel_id: value_objects::ChannelId(channel_a),
                 timestamp: value_objects::Timestamp(at(2024, 1, 10, 12, 0, 0)),
@@ -2079,7 +2087,7 @@ mod tests {
                 interval_end: None,
             },
             Measurement {
-                id: value_objects::Id(Uuid::new_v4()),
+                id: value_objects::Id(0),
                 value: value_objects::Value(20),
                 channel_id: value_objects::ChannelId(channel_a),
                 timestamp: value_objects::Timestamp(at(2024, 1, 10, 12, 4, 0)),
@@ -2087,7 +2095,7 @@ mod tests {
                 interval_end: None,
             },
             Measurement {
-                id: value_objects::Id(Uuid::new_v4()),
+                id: value_objects::Id(0),
                 value: value_objects::Value(5),
                 channel_id: value_objects::ChannelId(channel_a),
                 timestamp: value_objects::Timestamp(at(2024, 1, 10, 12, 5, 0)),
@@ -2095,7 +2103,7 @@ mod tests {
                 interval_end: None,
             },
             Measurement {
-                id: value_objects::Id(Uuid::new_v4()),
+                id: value_objects::Id(0),
                 value: value_objects::Value(7),
                 channel_id: value_objects::ChannelId(channel_b),
                 timestamp: value_objects::Timestamp(at(2024, 1, 10, 12, 2, 0)),
@@ -2266,7 +2274,7 @@ mod tests {
         let save = |value: i64, when: chrono::DateTime<Utc>| {
             repository
                 .save(Measurement {
-                    id: value_objects::Id(Uuid::new_v4()),
+                    id: value_objects::Id(0),
                     value: value_objects::Value(value),
                     channel_id: value_objects::ChannelId(channel_a),
                     timestamp: value_objects::Timestamp(when),
@@ -2400,7 +2408,7 @@ mod tests {
         };
         let measurements = vec![
             Measurement {
-                id: value_objects::Id(Uuid::new_v4()),
+                id: value_objects::Id(0),
                 value: value_objects::Value(10),
                 channel_id: value_objects::ChannelId(channel_a),
                 timestamp: value_objects::Timestamp(at(2024, 1, 10, 12, 0, 0)),
@@ -2408,7 +2416,7 @@ mod tests {
                 interval_end: None,
             },
             Measurement {
-                id: value_objects::Id(Uuid::new_v4()),
+                id: value_objects::Id(0),
                 value: value_objects::Value(20),
                 channel_id: value_objects::ChannelId(channel_a),
                 timestamp: value_objects::Timestamp(at(2023, 12, 20, 12, 0, 0)),
@@ -2416,7 +2424,7 @@ mod tests {
                 interval_end: None,
             },
             Measurement {
-                id: value_objects::Id(Uuid::new_v4()),
+                id: value_objects::Id(0),
                 value: value_objects::Value(5),
                 channel_id: value_objects::ChannelId(channel_a),
                 timestamp: value_objects::Timestamp(at(2023, 12, 21, 12, 0, 0)),
@@ -2424,7 +2432,7 @@ mod tests {
                 interval_end: None,
             },
             Measurement {
-                id: value_objects::Id(Uuid::new_v4()),
+                id: value_objects::Id(0),
                 value: value_objects::Value(7),
                 channel_id: value_objects::ChannelId(channel_a),
                 timestamp: value_objects::Timestamp(at(2023, 6, 15, 12, 0, 0)),
@@ -2434,7 +2442,7 @@ mod tests {
             // 2023-12-31 23:30Z is 2024-01-01 00:30 local (Berlin CET), so it
             // belongs to January 2024, not December 2023.
             Measurement {
-                id: value_objects::Id(Uuid::new_v4()),
+                id: value_objects::Id(0),
                 value: value_objects::Value(3),
                 channel_id: value_objects::ChannelId(channel_a),
                 timestamp: value_objects::Timestamp(at(2023, 12, 31, 23, 30, 0)),
@@ -2559,6 +2567,182 @@ mod tests {
         }
     }
 
+    /// The schema V33–V35 produce, exercised on the same fresh database the
+    /// other tests migrate from scratch (V1 → V35).
+    ///
+    /// It asserts the shape after the swap, that the redundant index V33 drops is
+    /// really gone, and — the load-bearing part — that the two guards still
+    /// reject what they always rejected: a duplicate natural key (unique
+    /// constraint) and an overlapping interval (the trigger, now served by that
+    /// unique index alone). The last block proves the guard still works without
+    /// `measurements_channel_resolution_time_idx`: this is functional, not a
+    /// reading of an `EXPLAIN` plan.
+    #[test]
+    fn migration_v33_v35_gives_measurements_a_bigint_identity_id() {
+        let TestRepo {
+            repository,
+            pool,
+            _container,
+        } = test_repository();
+        let mut client = pool.get().unwrap();
+
+        // `id` is a bigint identity, NOT NULL, and the only primary-key column;
+        // the dead `measurement_id` staging column is gone.
+        let column = client
+            .query_one(
+                "SELECT data_type, is_nullable, is_identity, identity_generation \
+                   FROM information_schema.columns \
+                  WHERE table_schema = 'public' AND table_name = 'measurements' AND column_name = 'id'",
+                &[],
+            )
+            .unwrap();
+        assert_eq!(column.get::<_, String>(0), "bigint", "id must be a bigint");
+        assert_eq!(column.get::<_, String>(1), "NO", "id must be NOT NULL");
+        assert_eq!(column.get::<_, String>(2), "YES", "id must be an identity");
+        assert_eq!(column.get::<_, String>(3), "ALWAYS");
+
+        let staged: i64 = client
+            .query_one(
+                "SELECT count(*) FROM information_schema.columns \
+                  WHERE table_name = 'measurements' AND column_name = 'measurement_id'",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(staged, 0, "V35 renames the column instead of leaving it");
+
+        let pkey_columns = column_names(
+            &mut client,
+            "SELECT a.attname \
+               FROM pg_constraint c \
+               JOIN pg_class t ON t.oid = c.conrelid \
+               JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON TRUE \
+               JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum \
+              WHERE t.relname = 'measurements' AND c.contype = 'p' \
+              ORDER BY k.ord",
+        );
+        assert_eq!(pkey_columns, vec!["id".to_string()]);
+
+        // V33's index is gone; the unique constraint it was redundant to survived.
+        let dropped: bool = client
+            .query_one(
+                "SELECT to_regclass('public.measurements_channel_resolution_time_idx') IS NULL",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert!(dropped, "V33 must drop the redundant overlap index");
+        let unique_columns = column_names(
+            &mut client,
+            "SELECT a.attname \
+               FROM pg_constraint c \
+               JOIN pg_class t ON t.oid = c.conrelid \
+               JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON TRUE \
+               JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum \
+              WHERE t.relname = 'measurements' AND c.contype = 'u' \
+                AND c.conname = 'measurements_channel_timestamp_resolution_key' \
+              ORDER BY k.ord",
+        );
+        assert_eq!(
+            unique_columns,
+            vec![
+                "channel_id".to_string(),
+                "timestamp".to_string(),
+                "resolution_seconds".to_string()
+            ]
+        );
+
+        let triggers: i64 = client
+            .query_one(
+                "SELECT count(*) FROM pg_trigger \
+                  WHERE tgrelid = 'measurements'::regclass AND tgname = 'measurements_no_overlap' \
+                    AND NOT tgisinternal",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(triggers, 1, "the overlap trigger must still be installed");
+
+        // An INSERT that never names `id` gets sequential values, starting at 1
+        // on the fresh schema.
+        let channel = channel_id().0;
+        let first = timestamp(1_000_000);
+        let ids: Vec<i64> = client
+            .query(
+                "INSERT INTO measurements (value, channel_id, timestamp, resolution_seconds) \
+                 VALUES (1, $1, $2, 900), \
+                        (2, $1, $2::timestamptz + interval '900 seconds', 900), \
+                        (3, $1, $2::timestamptz + interval '1800 seconds', 900) \
+                 RETURNING id",
+                &[&channel, &first],
+            )
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![1, 2, 3],
+            "the identity starts at 1 and increments once per inserted row"
+        );
+
+        // Duplicate natural key → the unique constraint, not the trigger.
+        let duplicate = client
+            .execute(
+                "INSERT INTO measurements (value, channel_id, timestamp, resolution_seconds) \
+                 VALUES (9, $1, $2, 900)",
+                &[&channel, &first],
+            )
+            .unwrap_err();
+        assert_eq!(
+            duplicate.code().map(|code| code.code()),
+            Some("23505"),
+            "a duplicate natural key must still be a unique violation: {duplicate}"
+        );
+
+        // Overlapping interval → the trigger, which V33 left without an index of
+        // its own. It has to reject the row, not fall back to a scan that misses it.
+        let overlap = client
+            .execute(
+                "INSERT INTO measurements (value, channel_id, timestamp, resolution_seconds) \
+                 VALUES (9, $1, $2::timestamptz + interval '30 seconds', 900)",
+                &[&channel, &first],
+            )
+            .unwrap_err();
+        assert_eq!(
+            overlap.code().map(|code| code.code()),
+            Some("23514"),
+            "an overlapping interval must still be a check violation: {overlap}"
+        );
+
+        // The production write path never names the id either, and reads it back.
+        repository
+            .save_batch(vec![Measurement {
+                id: value_objects::Id(0),
+                value: value_objects::Value(4),
+                channel_id: channel_id(),
+                timestamp: value_objects::Timestamp(first + chrono::Duration::seconds(2700)),
+                resolution_seconds: value_objects::ResolutionSeconds(900),
+                interval_end: None,
+            }])
+            .unwrap();
+        let stored = repository.find_by_channel_id(channel_id()).unwrap();
+        assert!(
+            stored.iter().all(|measurement| measurement.id.0 > 0),
+            "every stored row must carry a database-generated id: {stored:?}"
+        );
+    }
+
+    /// The first column of every row a catalog query returns.
+    fn column_names(client: &mut postgres::Client, query: &str) -> Vec<String> {
+        client
+            .query(query, &[])
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
+    }
+
     #[test]
     fn natural_key_distinguishes_resolutions_at_the_same_timestamp() {
         // Binding `_container` explicitly keeps the Postgres container alive for
@@ -2570,7 +2754,7 @@ mod tests {
         } = test_repository();
         let at = timestamp(1_000_000);
         let five_min = Measurement {
-            id: value_objects::Id(Uuid::new_v4()),
+            id: value_objects::Id(0),
             value: value_objects::Value(5),
             channel_id: channel_id(),
             timestamp: value_objects::Timestamp(at),
@@ -2578,7 +2762,7 @@ mod tests {
             interval_end: Some(at + chrono::Duration::seconds(300)),
         };
         let one_hour = Measurement {
-            id: value_objects::Id(Uuid::new_v4()),
+            id: value_objects::Id(0),
             value: value_objects::Value(60),
             channel_id: channel_id(),
             timestamp: value_objects::Timestamp(at),
@@ -2623,7 +2807,7 @@ mod tests {
         } = test_repository();
         let base = timestamp(3_000_000);
         let five_min = Measurement {
-            id: value_objects::Id(Uuid::new_v4()),
+            id: value_objects::Id(0),
             value: value_objects::Value(5),
             channel_id: channel_id(),
             timestamp: value_objects::Timestamp(base),
@@ -2631,7 +2815,7 @@ mod tests {
             interval_end: None,
         };
         let one_hour = Measurement {
-            id: value_objects::Id(Uuid::new_v4()),
+            id: value_objects::Id(0),
             value: value_objects::Value(60),
             channel_id: channel_id(),
             timestamp: value_objects::Timestamp(base),
@@ -2670,7 +2854,7 @@ mod tests {
         repository
             .save_batch(vec![
                 Measurement {
-                    id: value_objects::Id(Uuid::new_v4()),
+                    id: value_objects::Id(0),
                     value: value_objects::Value(1),
                     channel_id: channel,
                     timestamp: value_objects::Timestamp(base),
@@ -2678,7 +2862,7 @@ mod tests {
                     interval_end: None,
                 },
                 Measurement {
-                    id: value_objects::Id(Uuid::new_v4()),
+                    id: value_objects::Id(0),
                     value: value_objects::Value(2),
                     channel_id: channel,
                     timestamp: value_objects::Timestamp(base + chrono::Duration::seconds(600)),
@@ -2711,7 +2895,7 @@ mod tests {
         repository
             .save_batch(vec![
                 Measurement {
-                    id: value_objects::Id(Uuid::new_v4()),
+                    id: value_objects::Id(0),
                     value: value_objects::Value(1),
                     channel_id: channel,
                     timestamp: value_objects::Timestamp(base),
@@ -2719,7 +2903,7 @@ mod tests {
                     interval_end: None,
                 },
                 Measurement {
-                    id: value_objects::Id(Uuid::new_v4()),
+                    id: value_objects::Id(0),
                     value: value_objects::Value(2),
                     channel_id: channel,
                     timestamp: value_objects::Timestamp(base + chrono::Duration::seconds(600)),
@@ -2753,7 +2937,7 @@ mod tests {
         } = test_repository();
         let at = timestamp(4_000_000);
         let first = Measurement {
-            id: value_objects::Id(Uuid::new_v4()),
+            id: value_objects::Id(0),
             value: value_objects::Value(1),
             channel_id: channel_id(),
             timestamp: value_objects::Timestamp(at),
@@ -2765,7 +2949,7 @@ mod tests {
         // A 60-second row starting one second later overlaps the first interval:
         // the database exclusion guard must reject it as corrupt data.
         let overlap = Measurement {
-            id: value_objects::Id(Uuid::new_v4()),
+            id: value_objects::Id(0),
             value: value_objects::Value(2),
             channel_id: channel_id(),
             timestamp: value_objects::Timestamp(at + chrono::Duration::seconds(1)),
@@ -2780,7 +2964,7 @@ mod tests {
         // A back-to-back row (starting exactly at the previous exclusive end) is
         // adjacent, not overlapping, and must be accepted.
         let adjacent = Measurement {
-            id: value_objects::Id(Uuid::new_v4()),
+            id: value_objects::Id(0),
             value: value_objects::Value(3),
             channel_id: channel_id(),
             timestamp: value_objects::Timestamp(at + chrono::Duration::seconds(60)),
@@ -2876,8 +3060,8 @@ mod tests {
             .single()
             .unwrap();
 
-        let make = |id: u128, value: i64, at: chrono::DateTime<Utc>| Measurement {
-            id: value_objects::Id(Uuid::from_u128(id)),
+        let make = |id: i64, value: i64, at: chrono::DateTime<Utc>| Measurement {
+            id: value_objects::Id(id),
             value: value_objects::Value(value),
             channel_id: value_objects::ChannelId(setup_channel_id),
             timestamp: value_objects::Timestamp(at),
@@ -3015,8 +3199,8 @@ mod tests {
         } = test_repository();
         let base = Utc.with_ymd_and_hms(2024, 3, 1, 0, 0, 0).single().unwrap();
         let ids = vec![channel_id()];
-        let make = |id: u128, value: i64, at: chrono::DateTime<Utc>| Measurement {
-            id: value_objects::Id(Uuid::from_u128(id)),
+        let make = |id: i64, value: i64, at: chrono::DateTime<Utc>| Measurement {
+            id: value_objects::Id(id),
             value: value_objects::Value(value),
             channel_id: channel_id(),
             timestamp: value_objects::Timestamp(at),
@@ -3074,7 +3258,7 @@ mod tests {
         let earlier = base + chrono::Duration::minutes(1);
         repository
             .save_batch(vec![Measurement {
-                id: value_objects::Id(Uuid::from_u128(3)),
+                id: value_objects::Id(3),
                 value: value_objects::Value(7),
                 channel_id: channel_id(),
                 timestamp: value_objects::Timestamp(earlier),
@@ -3096,7 +3280,7 @@ mod tests {
         let daily = base + chrono::Duration::hours(6);
         repository
             .save_batch(vec![Measurement {
-                id: value_objects::Id(Uuid::from_u128(4)),
+                id: value_objects::Id(4),
                 value: value_objects::Value(3),
                 channel_id: channel_id(),
                 timestamp: value_objects::Timestamp(daily),
@@ -3134,8 +3318,8 @@ mod tests {
         } = test_repository();
         // The test station defaults to UTC.
         let base = Utc.with_ymd_and_hms(2024, 5, 1, 0, 0, 0).single().unwrap();
-        let make = |id: u128, value: i64, at: chrono::DateTime<Utc>| Measurement {
-            id: value_objects::Id(Uuid::from_u128(id)),
+        let make = |id: i64, value: i64, at: chrono::DateTime<Utc>| Measurement {
+            id: value_objects::Id(id),
             value: value_objects::Value(value),
             channel_id: channel_id(),
             timestamp: value_objects::Timestamp(at),
@@ -3253,14 +3437,14 @@ mod tests {
     /// A measurement in an explicit channel at an explicit width, for the tests
     /// that need a channel other than the default one.
     fn measurement_in(
-        id: u128,
+        id: i64,
         value: i64,
         channel: value_objects::ChannelId,
         at: chrono::DateTime<Utc>,
         resolution_seconds: i64,
     ) -> Measurement {
         Measurement {
-            id: value_objects::Id(Uuid::from_u128(id)),
+            id: value_objects::Id(id),
             value: value_objects::Value(value),
             channel_id: channel,
             timestamp: value_objects::Timestamp(at),
@@ -3288,7 +3472,7 @@ mod tests {
     fn repository_with_rollups(
         base: chrono::DateTime<Utc>,
         widths: (i64, i64),
-        first_id: u128,
+        first_id: i64,
     ) -> (TestRepo, chrono::DateTime<Utc>, chrono::DateTime<Utc>) {
         let test = test_repository();
         let first = base + chrono::Duration::hours(1);
@@ -3472,12 +3656,12 @@ mod tests {
         assert!(repository.resolution_widths_filled().unwrap());
     }
 
-    fn measurement(id: u128, value: i64) -> Measurement {
+    fn measurement(id: i64, value: i64) -> Measurement {
         Measurement {
-            id: value_objects::Id(Uuid::from_u128(id)),
+            id: value_objects::Id(id),
             value: value_objects::Value(value),
             channel_id: channel_id(),
-            timestamp: value_objects::Timestamp(timestamp(id as i64)),
+            timestamp: value_objects::Timestamp(timestamp(id)),
             // 1-second buckets: consecutive ids (one second apart) become adjacent,
             // non-overlapping intervals, satisfying the overlap guard.
             resolution_seconds: value_objects::ResolutionSeconds(1),

@@ -1,0 +1,24 @@
+-- V33 — drop the redundant overlap-guard index.
+--
+-- Cost: catalog-only (DROP INDEX) — no table rewrite, no index build. Takes an
+--   ACCESS EXCLUSIVE lock on `measurements` for the few milliseconds the catalog
+--   update needs.
+-- Reversible: yes. `CREATE INDEX measurements_channel_resolution_time_idx ON
+--   measurements (channel_id, resolution_seconds, timestamp);` restores the
+--   exact index V14 created (a plain build; it also blocks writes while it runs).
+--
+-- V14 added this index to make the overlap guard's `EXISTS` cheap. V15 replaced
+-- that predicate with a single `ORDER BY timestamp DESC LIMIT 1` lookup, which
+-- the natural-key unique index `measurements_channel_timestamp_resolution_key`
+-- (channel_id, timestamp, resolution_seconds) already serves: equality on
+-- channel_id, then a backward range scan of `timestamp`. Both indexes answer the
+-- identical predicate, so the second copy only costs writes and ~1.5 GB at 48 M
+-- rows. After this migration the guard is backed by the unique key (and, when
+-- the range is selective on timestamp, by `measurements_timestamp_idx`); it must
+-- never fall back to a sequential scan, which is what the EXPLAIN in the PR body
+-- checks on the real database.
+--
+-- Why not DROP INDEX CONCURRENTLY: refinery applies each migration file inside
+-- one transaction, and CONCURRENTLY cannot run in a transaction block. The
+-- window is already holding the table, so the short lock is acceptable.
+DROP INDEX IF EXISTS measurements_channel_resolution_time_idx;
