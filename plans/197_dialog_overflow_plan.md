@@ -1,6 +1,6 @@
 # 197 — Dialogs clip their content instead of shrinking it (#92)
 
-Status: implemented — audit, hardening of `VersionDialog`/`SearchDialog`, 320 px regression
+Status: merged as `8c059a8` (#96)
 spec; `SettingsDialog` fixed in #89, `GlobalSummaryDialog` fixed in #91
 
 ## The defect
