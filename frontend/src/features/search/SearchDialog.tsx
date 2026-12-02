@@ -37,8 +37,8 @@ export function SearchDialog({
           <DialogTitle>Search counting stations</DialogTitle>
           <DialogDescription>Filter counting stations by name or description.</DialogDescription>
         </DialogHeader>
-        <div className="flex shrink-0 items-center gap-2 border-b p-3">
-          <div className="relative flex-1">
+        <div className="flex min-w-0 shrink-0 items-center gap-2 border-b p-3">
+          <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               autoFocus
@@ -65,7 +65,7 @@ export function SearchDialog({
             Close
           </Button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
           <ul className="list-none">
             {error && (
               <li className="p-4 text-sm font-semibold text-destructive">

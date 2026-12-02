@@ -193,3 +193,27 @@ export function stationBoundsUrl(latitude: number, longitude: number, span = 0.0
   })
   return `/?${params.toString()}`
 }
+
+/// The horizontal overflow of a dialog's content box, in px (`0` when it fits).
+///
+/// `DialogContent` is a CSS grid with `p-6` and every child defaults to
+/// `min-width: auto`, so one descendant that cannot shrink (`truncate`,
+/// `whitespace-nowrap`, a fixed-width number column) feeds its full width into
+/// the grid column. The column then grows past the padding box and the surplus
+/// is clipped or scrolled out of sight, while the dialog's own bounding box
+/// stays correct — which is why only this comparison catches the bug class.
+/// jsdom has no layout, so it belongs in the e2e suite, never in Vitest.
+export async function dialogOverflow(dialog: Locator): Promise<number> {
+  return dialog.evaluate((element) => element.scrollWidth - element.clientWidth)
+}
+
+/// The horizontal overflow of the first element matching `selector` inside
+/// `scope` (`0` when it fits). Nested scroll containers (the search dialog's
+/// result list) hide their surplus from the dialog's own `scrollWidth`, so the
+/// container under review has to be measured too.
+export async function innerOverflow(scope: Locator, selector: string): Promise<number> {
+  return scope
+    .locator(selector)
+    .first()
+    .evaluate((element) => element.scrollWidth - element.clientWidth)
+}

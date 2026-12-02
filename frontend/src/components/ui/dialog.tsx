@@ -36,6 +36,19 @@ function DialogOverlay({
   )
 }
 
+/// The modal surface. It is a CSS **grid** with `p-6`, and every child defaults
+/// to `min-width: auto` — so a descendant that cannot shrink (a `truncate`
+/// label, a `whitespace-nowrap` line, a fixed-width number column) contributes
+/// its full width to the column's min-content size. The column then grows past
+/// the padding box and `overflow-y: auto` clips or scrolls the surplus unseen;
+/// the dialog's own rect stays correct, so only `scrollWidth > clientWidth` (an
+/// e2e assertion, jsdom has no layout) reveals it.
+///
+/// There is deliberately no `[&>*]:min-w-0` here: it only reaches the direct
+/// children, so a `nowrap` at `section > ul > li` still overflows (measured on
+/// the settings dialog: the column narrowed 316 -> 226 px while the content
+/// still rendered 327 px in a 286 px box). Put `min-w-0` on the whole chain of
+/// your own dialog instead — see `plans/197_dialog_overflow_plan.md`.
 function DialogContent({
   className,
   children,
