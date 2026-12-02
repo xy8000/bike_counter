@@ -62,8 +62,38 @@ test('the header info dialog shows the database storage footprint', async ({ pag
   expect(sum).toBeGreaterThan(99)
   expect(sum).toBeLessThan(101)
 
-  // The "why" line explains why a size can stay high after a delete.
-  await expect(dialog.getByText(/Postgres never shrinks a relation file/)).toBeVisible()
+  // The footnote explains why a size can stay high after a delete.
+  await expect(dialog.getByText(/Space freed by deleted data is reclaimed later/)).toBeVisible()
+})
+
+test('the info dialog fits a 320 px phone without clipping its content', async ({ page }) => {
+  // Regression: the dialog is a CSS grid with `p-6`; a child that cannot shrink
+  // (a `truncate` label, a fixed-width number column) pushes the grid column past
+  // the padding box, and `overflow-y-auto` then clips the right-hand column
+  // instead of scrolling. Comparing scrollWidth with clientWidth is the only
+  // check that catches it — the bounding box of the dialog stays correct.
+  await page.setViewportSize({ width: 320, height: 760 })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: /^updated / }).click()
+
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByTestId('storage-total')).toBeVisible()
+  await expect(dialog.getByTestId('storage-table').first()).toBeVisible()
+
+  const overflow = await dialog.evaluate((element) => ({
+    scroll: element.scrollWidth,
+    client: element.clientWidth,
+  }))
+  expect(overflow.scroll).toBeLessThanOrEqual(overflow.client)
+
+  // No label inside a row may be cut off at this width either.
+  const clippedLabels = await dialog.evaluate(
+    (element) =>
+      [
+        ...element.querySelectorAll('[data-testid="storage-table"] > div > span:first-child'),
+      ].filter((label) => label.scrollWidth > label.clientWidth + 1).length,
+  )
+  expect(clippedLabels).toBe(0)
 })
 
 test('the storage block reports unavailable without breaking the info dialog', async ({ page }) => {

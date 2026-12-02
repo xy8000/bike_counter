@@ -74,7 +74,8 @@ describe('GlobalSummaryDialog', () => {
     render(<GlobalSummaryDialog summary={SUMMARY} onClose={vi.fn()} />)
 
     expect(screen.getByText('Storage')).toBeInTheDocument()
-    expect(await screen.findByText('measurements')).toBeInTheDocument()
+    // Rows are labelled by function now; the relation name is only a tooltip.
+    expect(await screen.findByText('Raw measurements')).toBeInTheDocument()
     // The counting facts are still there (the storage block is additive).
     expect(screen.getByText('Counting stations')).toBeInTheDocument()
     expect(screen.getByText('Bikes / last day')).toBeInTheDocument()

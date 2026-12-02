@@ -90,7 +90,8 @@ describe('TopBar', () => {
     expect(screen.getByRole('heading', { name: 'Global summary' })).toBeInTheDocument()
     expect(screen.getByText('Bikes / last day')).toBeInTheDocument()
     // The info dialog also carries the storage footprint.
-    expect(await screen.findByText('measurements')).toBeInTheDocument()
+    // Rows are labelled by function now; the relation name is only a tooltip.
+    expect(await screen.findByText('Raw measurements')).toBeInTheDocument()
   })
 
   it('shows the unavailable text when the summary request fails', async () => {

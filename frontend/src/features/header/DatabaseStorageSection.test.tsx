@@ -47,33 +47,76 @@ afterEach(() => {
 })
 
 describe('DatabaseStorageSection', () => {
-  it('shows the database total, the biggest tables with their share and the context', async () => {
+  it('names each table by what it holds, with its size and share', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(STORAGE)))
 
     render(<DatabaseStorageSection />)
 
     expect(await screen.findByText('Storage')).toBeInTheDocument()
-    expect(screen.getByText('Database total')).toBeInTheDocument()
-    expect(screen.getByText('3.4 GB')).toBeInTheDocument()
-    expect(screen.getByText(/3.3 GB in 4 tables/)).toBeInTheDocument()
+    // The total sits in the section header; there is no second "Database total"
+    // row repeating the same number.
+    expect(screen.getByTestId('storage-total')).toHaveTextContent('3.4 GB')
+    expect(screen.queryByText('Database total')).not.toBeInTheDocument()
+    expect(screen.getByText('4 tables, shares of the table total.')).toBeInTheDocument()
 
     const rows = screen.getAllByRole('listitem')
     expect(rows).toHaveLength(4)
-    expect(within(rows[0]).getByText('measurements')).toBeInTheDocument()
+    // A reader sees what the rows *are*, not the relation names.
+    expect(within(rows[0]).getByText('Raw measurements')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('Daily summaries')).toBeInTheDocument()
+    expect(within(rows[2]).getByText('Hourly summaries')).toBeInTheDocument()
     expect(within(rows[0]).getByText('3.2 GB')).toBeInTheDocument()
     expect(within(rows[0]).getByText('97.1 %')).toBeInTheDocument()
-    // Heap/index split plus the row, dead-tuple and autovacuum context; the
-    // "incl. TOAST/FSM/VM" note explains why the total is larger than the two.
-    expect(
-      within(rows[0]).getByText(/heap 2 GB · index 1.2 GB · incl\. TOAST\/FSM\/VM/),
-    ).toBeInTheDocument()
-    expect(within(rows[0]).getByText(/≈ 42\.000\.000 rows/)).toBeInTheDocument()
+    // The raw identifier stays reachable as a tooltip, not as the label.
+    expect(within(rows[0]).getByTitle('measurements')).toBeInTheDocument()
 
-    // A table that was never autovacuumed says so instead of showing a date.
-    expect(within(rows[1]).getByText(/never autovacuumed/)).toBeInTheDocument()
+    // The technical context line is gone: no heap/index split, no row estimate,
+    // no dead tuples, no vacuum date.
+    expect(screen.queryByText(/heap/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/dead/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/autovacuum/i)).not.toBeInTheDocument()
+
     expect(within(rows[3]).getByText('Other tables (1)')).toBeInTheDocument()
+    expect(screen.getByText(/Space freed by deleted data is reclaimed later/)).toBeInTheDocument()
+  })
 
-    expect(screen.getByText(/Postgres never shrinks a relation file/)).toBeInTheDocument()
+  it('falls back to a humanised name for a table it does not know', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        ok({
+          ...STORAGE,
+          tables: [{ ...STORAGE.tables[0], name: 'some_new_table' }],
+          table_count: 1,
+          other_tables_bytes: 0,
+        }),
+      ),
+    )
+
+    render(<DatabaseStorageSection />)
+
+    const row = (await screen.findAllByRole('listitem'))[0]
+    expect(within(row).getByText('Some new table')).toBeInTheDocument()
+  })
+
+  it('draws no bar for a table with a 0 % share', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        ok({
+          ...STORAGE,
+          tables: [{ ...STORAGE.tables[0], total_bytes: 0, heap_bytes: 0, index_bytes: 0 }],
+          table_count: 1,
+          other_tables_bytes: 0,
+        }),
+      ),
+    )
+
+    render(<DatabaseStorageSection />)
+
+    const row = (await screen.findAllByRole('listitem'))[0]
+    expect(within(row).getByText('0 %')).toBeInTheDocument()
+    expect(row.querySelector<HTMLElement>('[style]')?.style.width).toBe('0%')
   })
 
   it('shows a loading placeholder while the request is in flight', () => {
@@ -112,7 +155,7 @@ describe('DatabaseStorageSection', () => {
 
     expect(await screen.findByText('No table statistics available.')).toBeInTheDocument()
     // The database total is still reported, even without a table list.
-    expect(screen.getByText('3.4 GB')).toBeInTheDocument()
+    expect(screen.getByTestId('storage-total')).toHaveTextContent('3.4 GB')
   })
 
   it('renders a 0 % share and a zero-width bar when the table total is NaN', async () => {
