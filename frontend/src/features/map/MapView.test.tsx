@@ -189,6 +189,65 @@ describe('MapView', () => {
     expect(popup.querySelector('img')).toBeNull()
   })
 
+  it('gives the popup its own inset, a 40px tile and a 44px detail target', async () => {
+    // jsdom has no layout, so this pins the class contract; the rendered sizes
+    // at 320/360/390 px are measured in e2e/responsive.spec.ts.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok({ sources: {} })))
+    renderMapView({
+      stationDetails: detailsOf({
+        sel: detail('/img/selected.png', 2, 'Selected station description'),
+      }),
+    })
+
+    fireEvent.click(await screen.findByAltText('Selected Station'))
+
+    const popup = await screen.findByTestId('maplibre-Popup')
+    // 16 px on all four sides instead of MapLibre's vendor padding, and the
+    // viewport clamp that keeps the card off the screen edges on phones.
+    expect(popup.querySelector('.station-popup')).toHaveClass(
+      'p-4',
+      'gap-3',
+      'max-w-[calc(100vw_-_1.5rem)]',
+    )
+
+    // The tile is 40×40 and tinted, so the glyph is not drawn on the card colour.
+    expect(popup.querySelector('img')).toHaveClass('h-10', 'w-10', 'rounded-md', 'bg-muted')
+
+    const target = within(popup).getByRole('link', { name: 'Open detail page' })
+    expect(target).toHaveClass('size-11', 'items-center', 'justify-center')
+    expect(target.querySelector('svg')).toHaveClass('size-4')
+    // The short accessible name is kept (the overview uses it too); the station
+    // name is attached as the description instead.
+    expect(target).toHaveAttribute('title', 'Open detail page')
+    expect(target.getAttribute('aria-describedby')).toBe(
+      within(popup).getByRole('link', { name: 'Selected Station' }).id,
+    )
+  })
+
+  it('renders the title at 14px with a two-line clamp and an outlined channel chip', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok({ sources: {} })))
+    renderMapView({
+      stationDetails: detailsOf({
+        sel: detail('/img/selected.png', 2, 'Selected station description'),
+      }),
+    })
+
+    fireEvent.click(await screen.findByAltText('Selected Station'))
+
+    const popup = await screen.findByTestId('maplibre-Popup')
+    expect(within(popup).getByRole('link', { name: 'Selected Station' })).toHaveClass(
+      'text-sm',
+      'font-semibold',
+      'leading-snug',
+      'line-clamp-2',
+    )
+
+    // The chip is a defined outline pill instead of the grey `secondary` wash.
+    const chip = within(popup).getByText('2 channels')
+    expect(chip).toHaveClass('bg-muted/60', 'text-foreground')
+    expect(chip).not.toHaveClass('bg-secondary')
+  })
+
   it('switches the open popup when a second marker is clicked', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok({ sources: {} })))
     renderMapView({})

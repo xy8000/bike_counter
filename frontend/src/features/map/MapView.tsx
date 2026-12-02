@@ -4,6 +4,7 @@ import { ExternalLink } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { Bounds } from '../../lib/geo'
 import type { StationMap } from '../stations/types'
@@ -41,24 +42,32 @@ function markerState(
 }
 
 /// The popup thumbnail: the station image once the shell has loaded, otherwise a
-/// skeleton while it is still pending.
+/// skeleton while it is still pending. 40×40 with the app's `rounded-md` (8px)
+/// inside the 10px card radius, and `bg-muted` behind the asset so a transparent
+/// bike glyph does not disappear into the card colour.
 function StationPopupIcon({
   info,
   loading,
 }: Readonly<{ info: PopupStationInfo | undefined; loading: boolean }>) {
   if (info) {
     return (
-      <img src={info.imageUrl} alt="" className="h-8 w-8 shrink-0 rounded border object-cover" />
+      <img
+        src={info.imageUrl}
+        alt=""
+        className="h-10 w-10 shrink-0 rounded-md border bg-muted object-cover"
+      />
     )
   }
   if (loading) {
-    return <Skeleton className="h-8 w-8 shrink-0 rounded border" />
+    return <Skeleton className="h-10 w-10 shrink-0 rounded-md border" />
   }
   return null
 }
 
 /// The channel-count badge once the stats have loaded, otherwise a skeleton while
-/// the stats or the shell is still pending.
+/// the stats or the shell is still pending. Outline instead of `secondary`: the
+/// grey wash competed with the station name, the outlined pill is a defined
+/// annotation.
 function StationPopupBadge({
   info,
   statsLoading,
@@ -70,17 +79,17 @@ function StationPopupBadge({
 }>) {
   if (info && info.channelCount !== null) {
     return (
-      <Badge variant="secondary" className="mt-1">
+      <Badge variant="outline" className="mt-1.5 bg-muted/60 text-foreground">
         {info.channelCount} channel
         {info.channelCount === 1 ? '' : 's'}
       </Badge>
     )
   }
   if (statsLoading) {
-    return <Skeleton className="mt-1 h-5 w-28 rounded-md" />
+    return <Skeleton className="mt-1.5 h-5 w-28 rounded-md" />
   }
   if (shellLoading) {
-    return <Skeleton className="mt-1 h-4 w-2/3" />
+    return <Skeleton className="mt-1.5 h-4 w-2/3" />
   }
   return null
 }
@@ -94,7 +103,9 @@ function StationPopupDescription({
   if (info) {
     if (!info.description) return null
     return (
-      <p className="break-words text-xs leading-snug text-muted-foreground">{info.description}</p>
+      <p className="break-words text-xs leading-relaxed text-muted-foreground">
+        {info.description}
+      </p>
     )
   }
   if (shellLoading) {
@@ -117,29 +128,41 @@ function StationPopupBody({
   shellLoading: boolean
   statsLoading: boolean
 }>) {
+  // The detail link keeps its short `Open detail page` accessible name (the
+  // sidebar overview uses the same name, and the specs locate it by it); the
+  // description ties it to *this* station for screen readers.
+  const titleId = `station-popup-title-${station.id}`
   return (
     <div
-      className="station-popup flex w-72 max-w-full flex-col gap-1.5"
+      className="station-popup flex w-72 max-w-[calc(100vw_-_1.5rem)] flex-col gap-3 p-4"
       aria-busy={shellLoading || statsLoading || undefined}
     >
-      <div className="flex items-start gap-2">
+      {/* The tile, the title and the 44px target all start on the same line; the
+          target's negative offsets keep its hit box inside the 16px padding. */}
+      <div className="flex items-start gap-3">
         <StationPopupIcon info={info} loading={shellLoading} />
         <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start justify-between gap-1">
             <Link
+              id={titleId}
               to={`/stations/${station.id}`}
-              className="min-w-0 break-words font-medium leading-snug text-foreground hover:no-underline"
+              className="line-clamp-2 min-w-0 break-words text-sm leading-snug font-semibold text-foreground hover:underline"
             >
               {station.name}
             </Link>
-            <Link
-              to={`/stations/${station.id}`}
+            <Button
+              asChild
+              variant="ghost"
+              size="icon"
+              className="-mt-1 -mr-1 size-11 shrink-0"
               aria-label="Open detail page"
+              aria-describedby={titleId}
               title="Open detail page"
-              className="inline-flex shrink-0 items-center text-primary hover:underline"
             >
-              <ExternalLink className="h-3.5 w-3.5" />
-            </Link>
+              <Link to={`/stations/${station.id}`}>
+                <ExternalLink className="size-4" />
+              </Link>
+            </Button>
           </div>
           <StationPopupBadge info={info} statsLoading={statsLoading} shellLoading={shellLoading} />
         </div>

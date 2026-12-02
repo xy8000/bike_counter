@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   SEARCH_PLACEHOLDER,
   SEARCH_TRIGGER_TEXT,
@@ -6,6 +6,9 @@ import {
   sidebar,
   sidebarBadge,
   sidebarStationItems,
+  stationBoundsUrl,
+  stationMarker,
+  waitForMapToSettle,
 } from './helpers'
 
 const PHONE_VIEWPORT = { width: 390, height: 844 } as const
@@ -109,3 +112,112 @@ test.describe('tablet layout (834×1112)', () => {
     await expect(page.getByText(SEARCH_TRIGGER_TEXT)).toBeVisible()
   })
 })
+
+/// The seeded station with the longest name (39 characters): it must wrap to two
+/// clamped lines without pushing the detail target out of the card. Isolated on
+/// the map (no neighbour within 0.01°), so its flag renders ungrouped.
+const LONG_STATION_NAME = 'Kanalpromenade Abschnitt 1 (Dingstiege)'
+const LONG_STATION_LAT = 51.9795
+const LONG_STATION_LNG = 7.6632
+
+/// The viewports the popup has to survive, with the popup's right-hand limit
+/// (12 px screen margin): the smallest current phone, the Android baseline and
+/// the phone the rest of this spec uses.
+const POPUP_VIEWPORTS = [
+  { label: '320×568', width: 320, height: 568, right: 308 },
+  { label: '360×800', width: 360, height: 800, right: 348 },
+  { label: '390×844', width: 390, height: 844, right: 378 },
+] as const
+
+/// Opens the map on a phone viewport and clicks the long-named station's flag.
+/// The phone layout starts map-first (drawer collapsed), so the sidebar badge
+/// `openMap` waits for is not on screen — wait for a marker instead.
+async function openLongNamePopup(page: Page): Promise<Locator> {
+  await page.goto(stationBoundsUrl(LONG_STATION_LAT, LONG_STATION_LNG, 0.002), {
+    waitUntil: 'domcontentloaded',
+  })
+  // The map mounts only after the basemap readiness probe and the first stations
+  // fetch, so its first paint is slower than a plain DOM assertion.
+  await expect(mapMarkers(page).first()).toBeVisible({ timeout: 15_000 })
+  // Let the initial fitBounds animation finish: the marker moves with the
+  // camera, and clicking a moving element makes Playwright retry the action.
+  await waitForMapToSettle(page)
+  await stationMarker(page, LONG_STATION_NAME).click()
+
+  const popup = page.locator('.station-popup')
+  await expect(popup).toBeVisible()
+  // The popup is anchored to the marker and moves while the marker-click
+  // fly-to runs, so measure only once the camera has stopped.
+  await waitForMapToSettle(page)
+  return popup
+}
+
+/// The measured popup geometry at one narrow viewport: 12 px to both screen
+/// edges, a 16 px inner inset, a 40 px tile, a 44×44 px detail target inside the
+/// card, a 10 px card radius with no vendor padding, and a two-line title.
+async function expectNarrowPopup(page: Page, right: number): Promise<void> {
+  const popup = await openLongNamePopup(page)
+  const card = await popup.boundingBox()
+  expect(card).not.toBeNull()
+
+  // Card surface: the padding moved to the body, the app radius applies and the
+  // hairline is an inset ring (so it costs no width).
+  const surface = await page.locator('.maplibregl-popup-content').evaluate((element) => {
+    const style = getComputedStyle(element)
+    return { padding: style.padding, radius: style.borderTopLeftRadius, shadow: style.boxShadow }
+  })
+  expect(surface.padding).toBe('0px')
+  expect(parseFloat(surface.radius)).toBeGreaterThanOrEqual(10)
+  expect(surface.shadow).toContain('inset')
+
+  // The card keeps a 12 px margin to each side of the screen (left bound is 12).
+  expect(card!.x).toBeGreaterThanOrEqual(11.5)
+  expect(card!.x + card!.width).toBeLessThanOrEqual(right + 0.5)
+
+  // The 16 px body inset: the tile's left edge sits 16 px inside the card.
+  const tile = await popup.locator('img').boundingBox()
+  expect(tile).not.toBeNull()
+  expect(tile!.x - card!.x).toBeCloseTo(16, 0)
+  expect(tile!.width).toBeCloseTo(40, 0)
+  expect(tile!.height).toBeCloseTo(40, 0)
+
+  // The detail target is 44×44 px and stays whole inside the card.
+  const target = await popup.getByRole('link', { name: 'Open detail page' }).boundingBox()
+  expect(target).not.toBeNull()
+  expect(target!.width).toBeGreaterThanOrEqual(44)
+  expect(target!.height).toBeGreaterThanOrEqual(44)
+  expect(target!.x).toBeGreaterThanOrEqual(card!.x)
+  expect(target!.x + target!.width).toBeLessThanOrEqual(card!.x + card!.width + 0.5)
+
+  // The long name clamps at two lines at 14 px.
+  const title = await popup.getByRole('link', { name: LONG_STATION_NAME }).evaluate((element) => {
+    const style = getComputedStyle(element)
+    return {
+      fontSize: style.fontSize,
+      clamp: style.getPropertyValue('-webkit-line-clamp'),
+      lines: Math.round(element.getBoundingClientRect().height / parseFloat(style.lineHeight)),
+    }
+  })
+  expect(title.fontSize).toBe('14px')
+  expect(title.clamp).toBe('2')
+  expect(title.lines).toBe(2)
+
+  // A popup at the map edge must never widen the page.
+  const { scrollWidth, clientWidth } = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }))
+  expect(scrollWidth).toBeLessThanOrEqual(clientWidth)
+}
+
+for (const { label, width, height, right } of POPUP_VIEWPORTS) {
+  test.describe(`station popup at ${label}`, () => {
+    test.use({ viewport: { width, height } })
+
+    test('keeps its screen margin, 16px inset, 40px tile and 44px detail target', async ({
+      page,
+    }) => {
+      await expectNarrowPopup(page, right)
+    })
+  })
+}
