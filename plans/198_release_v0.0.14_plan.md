@@ -1,6 +1,6 @@
 # 198 — Release v0.0.14
 
-Status: prepared — tag `v0.0.14` to be published after the merge
+Status: released — tag `v0.0.14` published, images verified
 
 ## Scope
 
@@ -58,10 +58,24 @@ Plans 193–197 now read `Status: merged as <sha> (#pr)`.
 
 - [x] every version string says `0.0.14`
 - [x] plans 193–197 say merged, with their squash SHAs
-- [ ] the release-prep PR is green and merged
-- [ ] `main`'s CI for the merge commit is green
-- [ ] annotated, signed tag `v0.0.14` pushed
-- [ ] images verified against the registry (`0.0.14` == `latest`, both architectures)
+- [x] the release-prep PR is green and merged — #98, squash `5374328`
+- [x] `main`'s CI for the merge commit is green — run `46838684876`
+- [x] annotated, signed tag `v0.0.14` pushed
+- [x] images verified against the registry (`0.0.14` == `latest`, both architectures)
+
+## Outturn
+
+| | |
+| --- | --- |
+| Merge commit | `5374328cdedcd1564efd9da339fa5ed120586c0e` (#98) |
+| Tag | `v0.0.14`, annotated and signed (`Xy8000_Agent_Hermes`) |
+| Release run | `46839153729`, success |
+| GitHub release | published 2026-12-02T10:53:23Z, not draft, not prerelease |
+| Backend image | `sha256:aa59d5baf244a79470326bbe81e8caa6e9270d012b9e9ab66e3ea6bc4cf490b1` |
+| Frontend image | `sha256:3b222309bc708aa913a740cf480f7d51e150cda1387f021fe75f6cf3c6a8846e` |
+
+Both `0.0.14` and `latest` resolve to the digest above, `amd64` + `arm64` present for both
+images (checked with `scripts/verify-image-digests.py`, exit 0).
 
 ## Out of scope
 
