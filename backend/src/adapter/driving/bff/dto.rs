@@ -259,7 +259,7 @@ pub struct GlobalSummaryDto {
 /// Backend application version, returned by `GET /api/bff/version`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 pub struct VersionDto {
-    #[schema(example = "0.0.13")]
+    #[schema(example = "0.0.14")]
     pub version: String,
 }
 

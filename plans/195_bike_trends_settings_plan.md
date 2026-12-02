@@ -1,6 +1,6 @@
 # 195 - Bike-Trends settings: reconciled resolution, explicit invalid pairs, draft-only Apply
 
-Status: implemented
+Status: merged as `2a44d74` (#97)
 
 Issue: #89. Follow-up to #74/#75 (resolution changer + source-width awareness).
 

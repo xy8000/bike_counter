@@ -1,6 +1,6 @@
 # 193 — The sixteen "unused dependencies" in the release build are all used
 
-Status: open PR #94 on `chore/unused-dependencies`, fixes #93; not merged.
+Status: merged as `356d0f4` (#94)
 
 ## Context
 

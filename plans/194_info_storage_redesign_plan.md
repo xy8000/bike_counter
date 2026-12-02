@@ -1,6 +1,6 @@
 # 194 — Info dialog: storage section re-design
 
-Status: proposed — branch `redesign/storage-section`
+Status: merged as `cb3173b` (#91)
 
 ## Problem
 

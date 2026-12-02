@@ -1,6 +1,6 @@
 # 196 — Re-design the map station popup (padding, icon tile, 44 px link, mobile width)
 
-Status: implemented on `fix/station-popup-redesign` (issue #90)
+Status: merged as `2ee3982` (#95)
 
 ## Problem
 
