@@ -8,13 +8,8 @@ import { useTrendSettings } from '../settings/TrendSettingsContext'
 import { TimeframeSettingsControls } from '../settings/TimeframeSettingsControls'
 import { useTimeframeSettings } from '../settings/useTimeframeSettings'
 import type { ChannelRef, PeriodGraphs, StationDetailPage } from './types'
-import { resolutionGranularity } from './resolution'
-import {
-  alignSeries,
-  timeframeSeries,
-  withResolutionHint,
-  type TimeframeConfig,
-} from './timeframes'
+import { graphsConfig, graphsSelection } from './graphsSelection'
+import { alignSeries, timeframeSeries, type TimeframeConfig } from './timeframes'
 import { ChannelPie } from './ChannelPie'
 import { DetailMap } from './DetailMap'
 import type { HourRadarSeries } from './HourRadar'
@@ -25,14 +20,7 @@ import { useStationGraphs } from './useStationGraphs'
 import { useStationMonthly } from './useStationMonthly'
 import { useStationOverviewStats } from './useStationOverviewStats'
 import { PageShellSkeleton } from './Skeletons'
-import {
-  graphsLink,
-  monthlyBody,
-  overviewBody,
-  perSeriesStatsBody,
-  statisticsBody,
-  timeframeConfig,
-} from './sections'
+import { monthlyBody, overviewBody, perSeriesStatsBody, statisticsBody } from './sections'
 
 /// Per-channel series for one timeframe: one series per channel (stacked into
 /// the current-period bar), plus the previous period per channel when the
@@ -168,7 +156,7 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
   const { channels } = page
   const [searchParams, setSearchParams] = useSearchParams()
   const settings = useTimeframeSettings(searchParams, setSearchParams)
-  const { timeframe, from, to, compare, resolution, isIndividual } = settings
+  const { compare, isIndividual } = settings
   const { excludeNewStations, setExcludeNewStations } = useTrendSettings()
 
   // A shared link carries the Bike-Trends flag (`exclude_new_stations=1`); sync
@@ -181,16 +169,12 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
     if (urlExclude !== null) setExcludeNewStations(urlExclude)
   }, [urlExclude, setExcludeNewStations])
 
-  // The fixed timeframes use their HATEOAS link and static config; the
-  // individual range builds its own link (from/to appended to the `graphs_day`
-  // base) and derives its config (labels/axis) from the selected range. The
-  // resolution level maps to a concrete granularity per timeframe/range, which
-  // drives the `resolution` query token on the link. The chart label is then
-  // taken from the RESPONSE's effective resolution (the API clamps a request
-  // finer than the source to the source's native width), never from the level
-  // alone. Compare is disabled for a custom range.
-  const requestedGranularity = resolutionGranularity(resolution, timeframe, from, to)
-  const graphLink = graphsLink(page._links, isIndividual, timeframe, from, to, requestedGranularity)
+  // The stored level is resolved against the shell's capability payload; an
+  // impossible stored pair yields `graphLink: null`, so the cards issue no
+  // request and render the notice. With nothing stored the finest available
+  // level is derived.
+  const selection = graphsSelection(page._links, settings, page.resolutions)
+  const { resolution, graphLink } = selection
   const comparePrevious = compare && !isIndividual
 
   // Each stats card fetches its own sub-resource through the shell's links
@@ -203,11 +187,7 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
   const { data: graphs, error: graphsError } = useStationGraphs(graphLink, excludeNewStations)
   const { data: monthly, error: monthlyError } = useStationMonthly(page._links.monthly)
 
-  const cfg = withResolutionHint(
-    timeframeConfig(isIndividual, timeframe, from, to, graphs?.resolution ?? requestedGranularity),
-    requestedGranularity,
-    graphs?.resolution,
-  )
+  const cfg = graphsConfig(settings, selection, graphs?.resolution)
 
   const period = graphs
   // Overlap anchor: the start of the current period (or the previous period when
@@ -267,6 +247,7 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
           <TimeframeSettingsControls
             settings={settings}
             nativeResolutionSeconds={page.resolution_seconds}
+            capabilities={page.resolutions}
           />
         </div>
 
@@ -280,7 +261,7 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
           </p>
         )}
 
-        {statisticsBody(period, graphsError, cfg, mainSeries, comparePrevious)}
+        {statisticsBody(period, graphsError, cfg, mainSeries, comparePrevious, !resolution.valid)}
       </section>
 
       {/* Detailed stats card: the same graphs per channel, all driven by the
@@ -288,16 +269,21 @@ function DetailContent({ page }: Readonly<{ page: StationDetailPage }>) {
       <section className="mt-8">
         <h2 className="mb-1 text-lg font-semibold">Detailed stats</h2>
         <p className="mb-3 text-sm text-muted-foreground">The same graphs, drawn per channel.</p>
-        {perSeriesStatsBody(period !== null, graphsError, {
-          cfg,
-          series: perChannelSeries,
-          weekdaysTitle: 'Weekdays by channel',
-          weekdays: period ? channelRadar(period, channels, cfg, comparePrevious) : [],
-          hoursTitle: 'Hours by channel',
-          hours: period ? channelHourRadar(period, channels, cfg, comparePrevious) : [],
-          shareTitle: 'Share by channel',
-          share: period ? <ChannelPie totals={period.channel_pie} channels={channels} /> : null,
-        })}
+        {perSeriesStatsBody(
+          period !== null,
+          graphsError,
+          {
+            cfg,
+            series: perChannelSeries,
+            weekdaysTitle: 'Weekdays by channel',
+            weekdays: period ? channelRadar(period, channels, cfg, comparePrevious) : [],
+            hoursTitle: 'Hours by channel',
+            hours: period ? channelHourRadar(period, channels, cfg, comparePrevious) : [],
+            shareTitle: 'Share by channel',
+            share: period ? <ChannelPie totals={period.channel_pie} channels={channels} /> : null,
+          },
+          !resolution.valid,
+        )}
       </section>
 
       {/* Monthly bar chart card: all available months, standalone (not driven by

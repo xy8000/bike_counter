@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import type { ResolutionCapabilities } from '../stationDetail/types'
 import { SettingsDialog } from './SettingsDialog'
 import { TimeframeSettingsLabel } from './TimeframeSettingsLabel'
 import type { TimeframeSettingsValue } from './useTimeframeSettings'
@@ -13,12 +14,15 @@ import type { TimeframeSettingsValue } from './useTimeframeSettings'
 export function TimeframeSettingsControls({
   settings,
   nativeResolutionSeconds = null,
+  capabilities = null,
 }: Readonly<{
   settings: TimeframeSettingsValue
   /// The page's coarsest native bucket width (station detail) or the coarsest
-  /// across the selected stations (summary), passed to the dialog so it can
-  /// disable resolutions finer than the source. `null` when unknown.
+  /// across the selected stations (summary), used for the readable source note.
   nativeResolutionSeconds?: number | null
+  /// The page shell's per-period resolution slots and their availability. The
+  /// dialog renders these instead of re-deriving the period table.
+  capabilities?: ResolutionCapabilities | null
 }>) {
   const [settingsOpen, setSettingsOpen] = useState(false)
 
@@ -41,6 +45,7 @@ export function TimeframeSettingsControls({
         onOpenChange={setSettingsOpen}
         settings={settings}
         nativeResolutionSeconds={nativeResolutionSeconds}
+        capabilities={capabilities}
       />
     </div>
   )

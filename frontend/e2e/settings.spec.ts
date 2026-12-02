@@ -40,6 +40,24 @@ async function openSettings(page: Page) {
   return dialog
 }
 
+/// Opens the detail page and the settings dialog, records the graphs requests
+/// issued from then on, and drafts a "Last 30 days" period. Shared by the
+/// draft/Apply cases so their bodies differ only in the behaviour under test.
+async function openPeriodDraft(page: Page) {
+  await openDetailPage(page)
+  const graphsRequests: string[] = []
+  page.on('request', (request) => {
+    if (request.url().includes('/graphs/')) graphsRequests.push(request.url())
+  })
+  const dialog = await openSettings(page)
+  // Only the draft/Apply interaction may add to the list from here on.
+  graphsRequests.length = 0
+  const period = dialog.getByRole('button', { name: 'Last 30 days', exact: true })
+  await period.click()
+  await expect(period).toHaveAttribute('aria-pressed', 'true')
+  return { dialog, graphsRequests }
+}
+
 test('the detail-page settings button toggles the exclude-new-stations flag', async ({ page }) => {
   await openDetailPage(page)
 
@@ -180,10 +198,18 @@ test('switching back from individual restores the prior compare value', async ({
   await expect(compare).toBeChecked()
 })
 
-test('the individual range is stored in the URL and drives the graph request', async ({ page }) => {
+test('the individual range is drafted in the dialog and stored in the URL on Apply', async ({
+  page,
+}) => {
   await openDetailPage(page)
   const dialog = await openSettings(page)
   await dialog.getByRole('button', { name: 'Individual', exact: true }).click()
+
+  // Editing the draft must not touch the URL or fetch the range.
+  await dialog.getByLabel('From', { exact: true }).fill('2024-01-01')
+  await dialog.getByLabel('To', { exact: true }).fill('2024-03-31')
+  await expect(page).not.toHaveURL(/timeframe=individual/)
+  await expect(page).not.toHaveURL(/[?&]from=/)
 
   const rangeRequest = page.waitForRequest(
     (request) =>
@@ -192,16 +218,11 @@ test('the individual range is stored in the URL and drives the graph request', a
       request.url().includes('from=') &&
       request.url().includes('to='),
   )
-  // The From/To inputs are controlled by the URL round-trip, so each value must
-  // land before the next fill — otherwise the second fill reads stale state and
-  // reverts the first input to its default.
-  await dialog.getByLabel('From', { exact: true }).fill('2024-01-01')
-  await expect(page).toHaveURL(/[?&]from=2024-01-01/)
-  await dialog.getByLabel('To', { exact: true }).fill('2024-03-31')
-  await expect(page).toHaveURL(/[?&]to=2024-03-31/)
+  await dialog.getByRole('button', { name: 'Apply' }).click()
   await expect(rangeRequest).resolves.toBeTruthy()
 
-  // The display dates land in the URL, so a shared link restores the same view.
+  // Apply is the only write: the display dates land in the URL so a shared link
+  // restores the same view.
   await expect(page).toHaveURL(/[?&]timeframe=individual/)
   await expect(page).toHaveURL(/[?&]from=2024-01-01/)
   await expect(page).toHaveURL(/[?&]to=2024-03-31/)
@@ -258,6 +279,13 @@ test('the individual range renders real buckets without a previous-period overla
   // fetched without a compare (previous period) parameter.
   const from = daysAgo(7)
   const to = daysAgo(1)
+  const dialog = await openSettings(page)
+  await dialog.getByRole('button', { name: 'Individual', exact: true }).click()
+  await dialog.getByLabel('From', { exact: true }).fill(from)
+  await dialog.getByLabel('To', { exact: true }).fill(to)
+  // Draft only: no URL write, no fetch before Apply.
+  await expect(page).not.toHaveURL(/timeframe=individual/)
+
   const individualRequest = page.waitForRequest(
     (request) =>
       request.url().includes('/api/bff/station-detail/') &&
@@ -266,47 +294,47 @@ test('the individual range renders real buckets without a previous-period overla
       request.url().includes('to=') &&
       !request.url().includes('compare'),
   )
-  const dialog = await openSettings(page)
-  await dialog.getByRole('button', { name: 'Individual', exact: true }).click()
-  await dialog.getByLabel('From', { exact: true }).fill(from)
-  await expect(page).toHaveURL(new RegExp(`[?&]from=${from}`))
-  await dialog.getByLabel('To', { exact: true }).fill(to)
-  await expect(page).toHaveURL(new RegExp(`[?&]to=${to}`))
-  await expect(individualRequest).resolves.toBeTruthy()
   await dialog.getByRole('button', { name: 'Apply' }).click()
+  await expect(individualRequest).resolves.toBeTruthy()
 
   // The chart card switches to the individual range and renders the bucket
-  // series (not just the URL round-trip).
+  // series (not just the URL round-trip). A 7-day range uses the week set, whose
+  // finest available slot is 30-minute buckets.
   await expect(statsSection.getByText('Individual range', { exact: true })).toBeVisible()
-  await expect(statsSection.getByText('1-hour buckets', { exact: true })).toBeVisible()
+  await expect(statsSection.getByText('30-minute buckets', { exact: true })).toBeVisible()
   await expect(statsSection.locator('.recharts-wrapper').first()).toBeVisible()
 })
 
-test('the resolution buttons reflect the timeframe and drive the graph request', async ({
+test('the resolution buttons reflect the timeframe and drive the graph request on Apply', async ({
   page,
 }) => {
   await openDetailPage(page)
   const dialog = await openSettings(page)
 
-  // The default timeframe is "This week", so its resolution set is shown and the
-  // mid level (Hour) is selected by default.
-  const hour = dialog.getByRole('button', { name: 'Hour', exact: true })
-  await expect(hour).toBeVisible()
-  await expect(hour).toHaveAttribute('aria-pressed', 'true')
-  await expect(dialog.getByRole('button', { name: '30 Min', exact: true })).toBeVisible()
+  // The default timeframe is "This week", so its resolution set is shown. With
+  // no persisted level the dialog derives the finest available slot (30 Min on
+  // a quarter-hour source).
+  const halfHour = dialog.getByRole('button', { name: '30 Min', exact: true })
+  await expect(halfHour).toBeVisible()
+  await expect(halfHour).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog.getByRole('button', { name: 'Hour', exact: true })).toBeVisible()
   const day = dialog.getByRole('button', { name: 'Day', exact: true })
   await expect(day).toBeVisible()
 
-  // Picking the coarsest (low) level sends `resolution=day` on the week graph
-  // request and persists `resolution=low` into the URL.
+  // Picking the coarsest (low) level only edits the draft: no URL write, no
+  // request yet.
+  await day.click()
+  await expect(day).toHaveAttribute('aria-pressed', 'true')
+  await expect(page).not.toHaveURL(/[?&]resolution=/)
+
+  // Apply writes `resolution=low` and issues the week request with `day`.
   const lowRequest = page.waitForRequest(
     (request) =>
       request.url().includes('/api/bff/station-detail/') &&
       request.url().includes('/graphs/week') &&
       request.url().includes('resolution=day'),
   )
-  await day.click()
-  await expect(day).toHaveAttribute('aria-pressed', 'true')
+  await dialog.getByRole('button', { name: 'Apply' }).click()
   await expect(lowRequest).resolves.toBeTruthy()
   await expect(page).toHaveURL(/[?&]resolution=low/)
 })
@@ -315,9 +343,11 @@ test('the resolution level is stored in the URL and restored on a bare URL', asy
   const stationId = await openDetailPage(page)
   const dialog = await openSettings(page)
 
-  // Coarsest on the week set (Day) -> `resolution=low`.
+  // Coarsest on the week set (Day) -> `resolution=low` on Apply only.
   const day = dialog.getByRole('button', { name: 'Day', exact: true })
   await day.click()
+  await expect(page).not.toHaveURL(/[?&]resolution=/)
+  await dialog.getByRole('button', { name: 'Apply' }).click()
   await expect(page).toHaveURL(/[?&]resolution=low/)
 
   // A bare URL (no settings params) restores the level from the cookie and
@@ -338,22 +368,62 @@ test('an individual range beyond one year drops the day resolution', async ({ pa
   const dialog = await openSettings(page)
   await dialog.getByRole('button', { name: 'Individual', exact: true }).click()
 
-  // A multi-year range uses the year set with the `Day` option dropped. Each
-  // value must commit (URL + input) before the next fill, so the second fill
-  // cannot read the stale default of the first input and revert it.
+  // A multi-year range uses the year set with the `Day` option dropped. The
+  // dates are a draft: the URL must not change while the option set follows the
+  // span.
   const fromInput = dialog.getByLabel('From', { exact: true })
   await fromInput.fill('2022-01-01')
-  await expect(page).toHaveURL(/[?&]from=2022-01-01/)
   await expect(fromInput).toHaveValue('2022-01-01')
   const toInput = dialog.getByLabel('To', { exact: true })
   await toInput.fill('2024-12-31')
-  await expect(page).toHaveURL(/[?&]to=2024-12-31/)
   await expect(toInput).toHaveValue('2024-12-31')
+  await expect(page).not.toHaveURL(/[?&]from=/)
 
   await expect(dialog.getByRole('button', { name: 'Week', exact: true })).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Month', exact: true })).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Quarter', exact: true })).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Day', exact: true })).toBeHidden()
+
+  // Apply stores the range and the reconciled level.
+  await dialog.getByRole('button', { name: 'Apply' }).click()
+  await expect(page).toHaveURL(/[?&]from=2022-01-01/)
+  await expect(page).toHaveURL(/[?&]to=2024-12-31/)
+})
+
+test('a period change is a draft: Cancel leaves the URL and the chart untouched', async ({
+  page,
+}) => {
+  const stats = statsSection(page)
+  const { dialog, graphsRequests } = await openPeriodDraft(page)
+
+  // The draft must not reach the network or the URL.
+  await expect.poll(() => graphsRequests.length).toBe(0)
+  await expect(page).not.toHaveURL(/timeframe=/)
+
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  // The applied view is still the week one; no request was issued.
+  await expect(page.getByText('This week', { exact: true }).first()).toBeVisible()
+  await expect(stats.getByText('30-minute buckets', { exact: true })).toBeVisible()
+  await expect.poll(() => graphsRequests.length).toBe(0)
+})
+
+test('Apply issues exactly one graphs request for the reconciled period', async ({ page }) => {
+  const { dialog, graphsRequests } = await openPeriodDraft(page)
+  // The 30-day set on a quarter-hour source keeps the finest slot (Hour).
+  await expect(dialog.getByRole('button', { name: 'Hour', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  // Still draft-only: nothing was fetched before Apply.
+  await expect.poll(() => graphsRequests.length).toBe(0)
+  await dialog.getByRole('button', { name: 'Apply' }).click()
+
+  await expect.poll(() => graphsRequests.length).toBe(1)
+  expect(graphsRequests[0]).toContain('/graphs/last_30_days')
+  expect(graphsRequests[0]).toContain('resolution=hour')
+  await expect(page).toHaveURL(/[?&]timeframe=last_30_days/)
+  await expect(page).toHaveURL(/[?&]resolution=high/)
 })
 
 /// The aggregate "Detailed statistics" section on the station-detail page (it
@@ -378,19 +448,13 @@ test('the Last-30-days hourly x-axis shows unique dated labels, not repeated 00:
   await openDetailPage(page)
   const dialog = await openSettings(page)
 
-  // 30 days + the high (Hour) resolution of the 30-day set = ~720 hourly
+  // 30 days + the derived high (Hour) slot of the 30-day set = ~720 hourly
   // buckets. The regression labelled every visible tick with the bare
   // time-of-day, so they all collapsed to "00:00"; the fix dates each label
-  // (`dd.MM., HH:mm`). Apply (closing the dialog) between settings changes, as
-  // the timeframe assertion only settles once the dialogue is closed.
+  // (`dd.MM., HH:mm`).
   await dialog.getByRole('button', { name: 'Last 30 days', exact: true }).click()
   await dialog.getByRole('button', { name: 'Apply' }).click()
   await expect(page).toHaveURL(/[?&]timeframe=last_30_days/)
-  await expect(statsSection(page).getByText('1-day buckets', { exact: true })).toBeVisible()
-
-  const highDialog = await openSettings(page)
-  await highDialog.getByRole('button', { name: 'Hour', exact: true }).click()
-  await highDialog.getByRole('button', { name: 'Apply' }).click()
   await expect(page).toHaveURL(/[?&]resolution=high/)
   await expect(statsSection(page).getByText('1-hour buckets', { exact: true })).toBeVisible()
 
@@ -407,9 +471,10 @@ test('the This-year weekly x-axis shows each month once, no JanJanFebFeb', async
   await openDetailPage(page)
   const dialog = await openSettings(page)
 
-  // "This year" defaults to the mid resolution = 1-week buckets; the regression
-  // repeated the bare month name across several week buckets in each month.
+  // Choose "This year" and its mid level (Week); the regression repeated the
+  // bare month name across several week buckets in each month.
   await dialog.getByRole('button', { name: 'This year', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Week', exact: true }).click()
   await dialog.getByRole('button', { name: 'Apply' }).click()
   await expect(statsSection(page).getByText('1-week buckets', { exact: true })).toBeVisible()
 

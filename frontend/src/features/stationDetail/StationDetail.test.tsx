@@ -1,4 +1,5 @@
 import { ok } from '@/test-utils/http'
+import { resolutionCapabilities } from '@/test-utils/resolution'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -30,7 +31,7 @@ const GLOBAL_SUMMARY = {
   last_update: null,
 }
 
-function rawShell() {
+function rawShell(daily = false) {
   return {
     id: 's1',
     name: 'Zoo Station',
@@ -40,7 +41,8 @@ function rawShell() {
     channel_count: 2,
     image_url: '/img/zoo.png',
     last_update: '2026-01-02T12:00:00Z',
-    resolution_seconds: 86400,
+    resolution_seconds: daily ? 86400 : null,
+    resolutions: resolutionCapabilities(daily ? 86400 : null),
     channels: [
       { id: 'c1', name: 'North' },
       { id: 'c2', name: 'South' },
@@ -75,7 +77,7 @@ const OVERVIEW: StationOverviewStats = {
   ],
 }
 
-function graphs(resolution: GranularityKey | null = 'hour'): PeriodGraphs {
+function graphs(resolution: GranularityKey | null = '30m'): PeriodGraphs {
   return {
     current: [
       { start: '2024-01-01T12:00:00.000Z', total: 5 },
@@ -120,6 +122,8 @@ interface ServerOptions {
   graphsNew?: boolean
   /** When set, the API reports this effective resolution (a clamped width). */
   graphsResolution?: GranularityKey
+  /** Report a daily-only source (shell + capability payload). */
+  daily?: boolean
 }
 
 function makeServer(options: ServerOptions = {}) {
@@ -130,12 +134,13 @@ function makeServer(options: ServerOptions = {}) {
     monthlyError: options.monthlyError ?? false,
     graphsNew: options.graphsNew ?? false,
     graphsResolution: options.graphsResolution,
+    daily: options.daily ?? false,
   }
   const mock = vi.fn((input: unknown): Promise<Response> => {
     const url = String(input)
     if (url === SHELL_URL) {
       if (state.shellError) return Promise.reject(new Error('shell failed'))
-      return Promise.resolve(ok(rawShell()))
+      return Promise.resolve(ok(rawShell(state.daily)))
     }
     // The BaseMap tiles-readiness probe: the archive is served so the map
     // preview mounts under jsdom.
@@ -262,7 +267,7 @@ describe('StationDetail', () => {
     // derived resolution token and no Bike-Trends flag.
     expect(server.mock).toHaveBeenCalledWith(SHELL_URL)
     expect(server.mock).toHaveBeenCalledWith(OVERVIEW_URL)
-    expect(server.mock).toHaveBeenCalledWith(`${GRAPHS_WEEK_URL}?resolution=hour`)
+    expect(server.mock).toHaveBeenCalledWith(`${GRAPHS_WEEK_URL}?resolution=30m`)
     expect(server.mock).toHaveBeenCalledWith(MONTHLY_URL)
   })
 
@@ -301,7 +306,7 @@ describe('StationDetail', () => {
     expect(await screen.findByText('Could not load the monthly totals.')).toBeInTheDocument()
   })
 
-  it('opens the settings dialog and switching the timeframe refetches the graphs link', async () => {
+  it('opens the settings dialog and only refetches the graphs link on Apply', async () => {
     const server = makeServer()
     renderPage(['/stations/s1?timeframe=week'])
 
@@ -312,11 +317,51 @@ describe('StationDetail', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'This year' }))
 
-    // The year timeframe at the default mid resolution uses the year link + the
-    // `week` granularity.
+    // The period click edits the draft: no request, no URL change yet.
+    expect(server.mock).not.toHaveBeenCalledWith(expect.stringContaining('/graphs/year'))
+    expect(screen.getByTestId('location').textContent).toContain('timeframe=week')
+
+    // Apply commits it once, with the year set's finest available token (day).
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() =>
-      expect(server.mock).toHaveBeenCalledWith(`${GRAPHS_YEAR_URL}?resolution=week`),
+      expect(server.mock).toHaveBeenCalledWith(`${GRAPHS_YEAR_URL}?resolution=day`),
     )
+    expect(screen.getByTestId('location').textContent).toContain('timeframe=year')
+  })
+
+  it('derives the finest available level for a daily source instead of clamping', async () => {
+    const server = makeServer({ daily: true, graphsResolution: 'day' })
+    renderPage(['/stations/s1?timeframe=week'])
+
+    await screen.findByText('Total bikes (all time)')
+
+    // No stored level: the implicit default is the day slot, requested exactly.
+    expect(server.mock).toHaveBeenCalledWith(`${GRAPHS_WEEK_URL}?resolution=day`)
+    // The response matches the request, so no "source provides" clamp hint.
+    expect(screen.getAllByText('1-day buckets', { exact: true }).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/source provides/)).not.toBeInTheDocument()
+  })
+
+  it('renders the notice and fetches nothing for an impossible stored pair', async () => {
+    const server = makeServer({ daily: true })
+    const { container } = renderPage(['/stations/s1?timeframe=week&resolution=high'])
+
+    await screen.findByText('Total bikes (all time)')
+
+    // The stored high level is finer than the daily source: every graphs-driven
+    // card shows the explicit notice (aggregate + per-channel sections).
+    const notices = await screen.findAllByTestId('resolution-unavailable')
+    expect(notices).toHaveLength(7)
+    expect(notices[0]).toHaveTextContent(
+      'No data available for this period with the selected resolution.',
+    )
+    // No graphs-driven charts (the radars exist only in the two graphs
+    // sections) and no skeleton left hanging.
+    expect(container.querySelectorAll('[data-testid="recharts-RadarChart"]')).toHaveLength(0)
+    // And no graphs request was issued at all (the shell/overview/monthly still
+    // load independently).
+    expect(server.mock.mock.calls.some(([url]) => String(url).includes('/graphs/'))).toBe(false)
+    expect(server.mock).toHaveBeenCalledWith(`${MONTHLY_URL}`)
   })
 
   it('appends the Bike-Trends flag when the shared link carries exclude_new_stations', async () => {
@@ -328,7 +373,7 @@ describe('StationDetail', () => {
     )
     await waitFor(() =>
       expect(server.mock).toHaveBeenCalledWith(
-        `${GRAPHS_WEEK_URL}?resolution=hour&exclude_new_stations=true`,
+        `${GRAPHS_WEEK_URL}?resolution=30m&exclude_new_stations=true`,
       ),
     )
   })

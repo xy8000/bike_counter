@@ -1183,7 +1183,7 @@ fn detail_page_without_a_known_resolution_reports_none() {
 }
 
 #[test]
-fn detail_graphs_clamps_a_finer_request_to_the_native_resolution() {
+fn detail_graphs_rejects_a_finer_request_but_clamps_the_absent_default() {
     let service = promenade_service_with_resolutions(
         vec![
             measurement(CHANNEL_A1, 10, utc(2024, 1, 8, 0, 0, 0)),
@@ -1194,9 +1194,10 @@ fn detail_graphs_clamps_a_finer_request_to_the_native_resolution() {
     );
     let id = station_vo::Id(Uuid::from_u128(STATION_1));
 
-    // An hourly request on a daily-only station is served at the native width
-    // (clamped, not rejected) and says so.
-    let week = service
+    // An explicit hourly request on a daily-only station is an impossible pair:
+    // it is rejected, naming the period and the tokens the source can serve,
+    // instead of being served as day buckets the picker disables.
+    let error = service
         .detail_graphs_timeframe(
             id,
             GraphTimeframe::Week,
@@ -1204,14 +1205,31 @@ fn detail_graphs_clamps_a_finer_request_to_the_native_resolution() {
             detail_now(),
             false,
         )
+        .expect_err("an hourly week request on a daily source must be rejected");
+    match error {
+        DomainError::ResolutionUnavailable {
+            period,
+            resolution,
+            supported,
+        } => {
+            assert_eq!(period, "week");
+            assert_eq!(resolution, "hour");
+            assert_eq!(supported, vec!["day".to_string()]);
+        }
+        other => panic!("expected ResolutionUnavailable, got {other:?}"),
+    }
+
+    // The absent token keeps the clamp: the week default (hour) still renders
+    // as day buckets on this daily source, one bucket per local day.
+    let week = service
+        .detail_graphs_timeframe(id, GraphTimeframe::Week, None, detail_now(), false)
         .unwrap();
     assert_eq!(week.resolution, Some(GraphResolution::Day));
-    // One bucket per local day, anchored at local midnight — never an hourly
-    // `00:00`-only series.
     assert_eq!(week.current.len(), 3);
     assert_eq!(sum_buckets(&week.current), 60);
 
-    // A coarser request is untouched: it already matches what the data supports.
+    // A coarser explicit request is untouched: it is one of the period's slots
+    // and the source can serve it.
     let week = service
         .detail_graphs_timeframe(
             id,

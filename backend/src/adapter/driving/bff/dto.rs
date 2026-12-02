@@ -9,7 +9,7 @@
 //! sub-resource DTOs** (overview stats, one timeframe of graphs, monthly
 //! totals).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -22,9 +22,49 @@ use crate::core::domain::measurements::repository_port::{
     HourTotal, MonthTotal, TimeBucket, WeekdayTotal,
 };
 use crate::core::domain::station_analytics::{
-    PeriodGraphs, SidebarStationStats, StationOverviewStats, StationSummary,
+    GraphTimeframe, PeriodGraphs, SidebarStationStats, StationOverviewStats, StationSummary,
     StationsSummaryOverview, SummaryPeriodGraphs,
 };
+
+/// One selectable slot of a period's resolution changer with its availability
+/// for the page's source(s). Generated from the domain's period table filtered
+/// by the native width, so the dialog never re-derives which period supports
+/// which resolution.
+#[derive(Debug, Clone, Serialize, ToSchema, PartialEq)]
+pub struct ResolutionSlotDto {
+    /// The persisted rank (`high` / `mid` / `low`).
+    #[schema(example = "high")]
+    pub level: String,
+    /// The `resolution` query token this slot maps to for the period.
+    #[schema(example = "15m")]
+    pub token: String,
+    /// Whether the source's native width can serve this slot. `false` slots are
+    /// shown but disabled by the settings dialog.
+    pub available: bool,
+}
+
+/// The resolution capabilities of both page shells: the three level slots of
+/// each fixed period, with their availability for the shell's native width.
+/// An unknown (`null`) native width marks every slot available.
+pub fn resolution_capabilities(
+    native_seconds: Option<i64>,
+) -> BTreeMap<String, Vec<ResolutionSlotDto>> {
+    GraphTimeframe::ALL
+        .into_iter()
+        .map(|timeframe| {
+            let slots = timeframe
+                .resolution_options()
+                .iter()
+                .map(|option| ResolutionSlotDto {
+                    level: option.level.to_string(),
+                    token: option.resolution.as_str().to_string(),
+                    available: !option.resolution.is_finer_than(native_seconds),
+                })
+                .collect();
+            (timeframe.as_str().to_string(), slots)
+        })
+        .collect()
+}
 
 /// A counting station enriched with its channel count and the number of bikes
 /// measured on the previous complete local day (in the station's own timezone);
@@ -481,6 +521,9 @@ pub struct StationDetailPageDto {
     /// settings dialog disables resolutions finer than this.
     #[schema(example = 86400, nullable = true)]
     pub resolution_seconds: Option<i64>,
+    /// The resolution changer's per-period slots and whether the source can
+    /// serve each one. Generated server-side from the domain's period table.
+    pub resolutions: BTreeMap<String, Vec<ResolutionSlotDto>>,
     pub channels: Vec<ChannelRefDto>,
     #[serde(rename = "_links")]
     pub links: HashMap<String, LinkDto>,
@@ -870,6 +913,9 @@ pub struct StationsSummaryPageDto {
     /// settings dialog disables resolutions finer than this.
     #[schema(example = 86400, nullable = true)]
     pub resolution_seconds: Option<i64>,
+    /// The resolution changer's per-period slots and whether the source can
+    /// serve each one. Generated server-side from the domain's period table.
+    pub resolutions: BTreeMap<String, Vec<ResolutionSlotDto>>,
     /// Timestamp of the most recent successful data-source update.
     pub last_update: Option<DateTime<Utc>>,
     #[serde(rename = "_links")]

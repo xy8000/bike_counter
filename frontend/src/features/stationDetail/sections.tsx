@@ -10,6 +10,7 @@ import type { StationOverviewMetric } from '../stationOverview/types'
 import { TotalBikesCard } from '../stationOverview/TotalBikesCard'
 import { withCustomRange } from '../settings/useTimeframeSettings'
 import { ChartCard } from './ChartCard'
+import { ChartEmptyState } from './ChartEmptyState'
 import { HourRadar, type HourRadarSeries } from './HourRadar'
 import { KeyFacts, computeKeyFacts, type KeyFactsInput } from './KeyFacts'
 import { MonthlyBarChart } from './MonthlyBarChart'
@@ -34,6 +35,20 @@ import {
   type WeekdayTotal,
 } from './types'
 
+/// The notice every graphs-payload card shows instead of a chart when the
+/// stored period/resolution pair is one the picker disables. Keeping the text in
+/// one place keeps the cards consistent (and the e2e assertion stable).
+export const RESOLUTION_UNAVAILABLE_MESSAGE =
+  'No data available for this period with the selected resolution.'
+
+/// A chart-card body for the impossible-pair case: the explicit empty state,
+/// never a skeleton (the request is not made, so nothing would ever load).
+function ResolutionUnavailable() {
+  return (
+    <ChartEmptyState message={RESOLUTION_UNAVAILABLE_MESSAGE} testId="resolution-unavailable" />
+  )
+}
+
 /// The overview-card shape shared by the detail and summary pages.
 export interface OverviewCards {
   total_bikes: number
@@ -52,7 +67,7 @@ export interface RadarPeriod {
 /// The graphs HATEOAS links both shells expose. `GRAPH_LINK_KEYS` maps a fixed
 /// timeframe to a key of the shared `DetailLinks` shape, so indexing has to be
 /// keyed by that full shape (the summary links are a structural subset).
-type GraphLinks = Record<keyof DetailLinks, string>
+export type GraphLinks = Record<keyof DetailLinks, string>
 
 /// The timeframe presentation config for the current selection: the fixed
 /// timeframes use their static config; an individual range derives its own, or
@@ -142,14 +157,33 @@ export function overviewBody(overview: OverviewCards | null, overviewError: bool
 }
 
 /// The main charts body for the selected timeframe (key facts + bar chart + the
-/// two radars), an error line or the loading skeleton.
+/// two radars), an error line, the "not available" notice for an impossible
+/// stored pair or the loading skeleton.
 export function statisticsBody(
   period: (KeyFactsInput & RadarPeriod) | null,
   graphsError: boolean,
   cfg: TimeframeConfig,
   mainSeries: BarSeries[],
   comparePrevious: boolean,
+  resolutionUnavailable = false,
 ): ReactNode {
+  if (resolutionUnavailable) {
+    return (
+      <div className="grid grid-cols-1 gap-4">
+        <ChartCard title={cfg.title} subtitle={cfg.subtitle}>
+          <ResolutionUnavailable />
+        </ChartCard>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <ChartCard title="Weekdays" subtitle={cfg.radarSubtitle}>
+            <ResolutionUnavailable />
+          </ChartCard>
+          <ChartCard title="Hours" subtitle={cfg.radarSubtitle}>
+            <ResolutionUnavailable />
+          </ChartCard>
+        </div>
+      </div>
+    )
+  }
   if (!period) {
     if (graphsError) {
       return (
@@ -200,12 +234,35 @@ export interface PerSeriesSection {
   share: ReactNode
 }
 
-/// The per-series stats body, an error line or the loading skeleton.
+/// The per-series stats body, an error line, the "not available" notice for an
+/// impossible stored pair or the loading skeleton.
 export function perSeriesStatsBody(
   loaded: boolean,
   graphsError: boolean,
   section: PerSeriesSection,
+  resolutionUnavailable = false,
 ): ReactNode {
+  if (resolutionUnavailable) {
+    const { cfg, weekdaysTitle, hoursTitle, shareTitle } = section
+    return (
+      <div className="grid grid-cols-1 gap-4">
+        <ChartCard title={cfg.perChannelTitle} subtitle={cfg.subtitle}>
+          <ResolutionUnavailable />
+        </ChartCard>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <ChartCard title={weekdaysTitle} subtitle={cfg.radarSubtitle}>
+            <ResolutionUnavailable />
+          </ChartCard>
+          <ChartCard title={hoursTitle} subtitle={cfg.radarSubtitle}>
+            <ResolutionUnavailable />
+          </ChartCard>
+        </div>
+        <ChartCard title={shareTitle} subtitle={cfg.pieSubtitle}>
+          <ResolutionUnavailable />
+        </ChartCard>
+      </div>
+    )
+  }
   if (!loaded) {
     if (graphsError) {
       return (

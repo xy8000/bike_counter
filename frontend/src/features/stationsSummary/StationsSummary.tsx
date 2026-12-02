@@ -8,21 +8,14 @@ import { ErrorBoundary } from '../../lib/ErrorBoundary'
 import type { HourRadarSeries } from '../stationDetail/HourRadar'
 import { SharePie, type ShareSlice } from '../stationDetail/SharePie'
 import type { BarSeries } from '../stationDetail/TimeSeriesBarChart'
-import { resolutionGranularity } from '../stationDetail/resolution'
-import {
-  alignSeries,
-  timeframeSeries,
-  withResolutionHint,
-  type TimeframeConfig,
-} from '../stationDetail/timeframes'
+import { graphsConfig, graphsSelection } from '../stationDetail/graphsSelection'
+import { alignSeries, timeframeSeries, type TimeframeConfig } from '../stationDetail/timeframes'
 import type { RadarSeries } from '../stationDetail/WeekdayRadar'
 import {
-  graphsLink,
   monthlyBody,
   overviewBody,
   perSeriesStatsBody,
   statisticsBody,
-  timeframeConfig,
 } from '../stationDetail/sections'
 import { useTrendSettings } from '../settings/TrendSettingsContext'
 import { TimeframeSettingsControls } from '../settings/TimeframeSettingsControls'
@@ -233,7 +226,7 @@ function SummaryContent({
   const { excludeNewStations, setExcludeNewStations } = useTrendSettings()
   const [searchParams, setSearchParams] = useSearchParams()
   const settings = useTimeframeSettings(searchParams, setSearchParams)
-  const { timeframe, from, to, compare, resolution, isIndividual } = settings
+  const { compare, isIndividual } = settings
 
   // A shared link carries the Bike-Trends flag (`exclude_new_stations=1`); sync
   // it into the app-global context so the header and every stats card agree with
@@ -245,16 +238,13 @@ function SummaryContent({
     if (urlExclude !== null) setExcludeNewStations(urlExclude)
   }, [urlExclude, setExcludeNewStations])
 
-  // The fixed timeframes use their HATEOAS link and static config; the
-  // individual range builds its own link (from/to appended to the `graphs_day`
-  // base) and derives its config from the selected range. The resolution level
-  // maps to a concrete granularity per timeframe/range, which drives the
-  // `resolution` query token on the link. The summary label is derived from the
-  // RESPONSE's effective resolution (the coarsest native width across the
-  // selected stations), never from the requested level. Compare is disabled for
-  // a custom range.
-  const requestedGranularity = resolutionGranularity(resolution, timeframe, from, to)
-  const graphLink = graphsLink(page._links, isIndividual, timeframe, from, to, requestedGranularity)
+  // The stored level is resolved against the summary shell's capability payload
+  // (the coarsest native width across the selected stations). An explicitly
+  // stored, unavailable pair yields `graphLink: null`: the cards render the
+  // notice and fetch nothing. With nothing stored the finest available level is
+  // derived.
+  const selection = graphsSelection(page._links, settings, page.resolutions)
+  const { resolution, graphLink } = selection
   const comparePrevious = compare && !isIndividual
 
   const { overview, error: overviewError } = useStationsSummaryOverview(
@@ -273,11 +263,7 @@ function SummaryContent({
     excludeNewStations,
   )
 
-  const cfg = withResolutionHint(
-    timeframeConfig(isIndividual, timeframe, from, to, graphs?.resolution ?? requestedGranularity),
-    requestedGranularity,
-    graphs?.resolution,
-  )
+  const cfg = graphsConfig(settings, selection, graphs?.resolution)
 
   const period = graphs
   const firstBucket = period?.current[0] ?? period?.previous[0]
@@ -340,10 +326,11 @@ function SummaryContent({
           <TimeframeSettingsControls
             settings={settings}
             nativeResolutionSeconds={page.resolution_seconds}
+            capabilities={page.resolutions}
           />
         </div>
 
-        {statisticsBody(period, graphsError, cfg, mainSeries, comparePrevious)}
+        {statisticsBody(period, graphsError, cfg, mainSeries, comparePrevious, !resolution.valid)}
       </section>
 
       {/* Detailed stats card: the same graphs per station, driven by the shared
@@ -351,16 +338,21 @@ function SummaryContent({
       <section className="mt-8">
         <h2 className="mb-1 text-lg font-semibold">Detailed stats</h2>
         <p className="mb-3 text-sm text-muted-foreground">The same graphs, drawn per station.</p>
-        {perSeriesStatsBody(period !== null, graphsError, {
-          cfg,
-          series: perStationSeries,
-          weekdaysTitle: 'Weekdays by station',
-          weekdays: period ? stationRadar(period, stations, cfg, comparePrevious) : [],
-          hoursTitle: 'Hours by station',
-          hours: period ? stationHourRadar(period, stations, cfg, comparePrevious) : [],
-          shareTitle: 'Share by station',
-          share: period ? <SharePie slices={stationSlices(period, stations)} /> : null,
-        })}
+        {perSeriesStatsBody(
+          period !== null,
+          graphsError,
+          {
+            cfg,
+            series: perStationSeries,
+            weekdaysTitle: 'Weekdays by station',
+            weekdays: period ? stationRadar(period, stations, cfg, comparePrevious) : [],
+            hoursTitle: 'Hours by station',
+            hours: period ? stationHourRadar(period, stations, cfg, comparePrevious) : [],
+            shareTitle: 'Share by station',
+            share: period ? <SharePie slices={stationSlices(period, stations)} /> : null,
+          },
+          !resolution.valid,
+        )}
       </section>
 
       {/* Monthly bar chart card: all available months, standalone (not driven by

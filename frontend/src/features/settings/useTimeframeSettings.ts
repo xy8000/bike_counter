@@ -1,11 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 
 import { getCookie, setCookie } from '../../lib/cookies'
-import {
-  DEFAULT_RESOLUTION,
-  isResolutionLevel,
-  type ResolutionLevel,
-} from '../stationDetail/resolution'
+import { isResolutionLevel, type ResolutionLevel } from '../stationDetail/resolution'
 import { dateToInput } from '../stationDetail/timeframes'
 import type { Timeframe } from '../stationDetail/types'
 
@@ -20,9 +16,11 @@ const VALID_TIMEFRAMES = new Set<Timeframe>(['day', 'week', 'last_30_days', 'yea
 /// The persisted shape stored in the URL and the cookie. `from`/`to` are the
 /// user-selected dates (`YYYY-MM-DD`) and only apply to the `individual`
 /// timeframe. `compare` is kept even while `individual` is active, so switching
-/// back to a fixed interval restores the exact previous value. `resolution` is
-/// the Bike-Trends resolution level (`high`/`mid`/`low`), always present
-/// (defaults to `mid` for absent/legacy values).
+/// back to a fixed interval restores the exact previous value.
+///
+/// `resolution` is only present when the user explicitly picked a level: an
+/// absent level is the implicit default, which is derived from the period's
+/// capability payload instead of being treated as a stored pair.
 export interface PersistedTimeframeSettings {
   timeframe: Timeframe
   from?: string
@@ -31,45 +29,53 @@ export interface PersistedTimeframeSettings {
   /// The Bike-Trends "exclude new stations" flag. Presence of `exclude_new_stations=1`
   /// in the URL means on, so a shared link restores the same filter.
   exclude: boolean
-  resolution: ResolutionLevel
+  resolution?: ResolutionLevel
+}
+
+/// The draft the settings dialog edits and hands to `apply`. It is never
+/// persisted on a click: only Apply commits it. `resolution` is `null` only for
+/// a period/range the source cannot serve at all (Apply stays disabled).
+export interface TimeframeSettingsDraft {
+  timeframe: Timeframe
+  from: string | null
+  to: string | null
+  compare: boolean
+  resolution: ResolutionLevel | null
 }
 
 /// The value consumed by the shared settings dialog and the page header label.
+/// The setters are not exposed: the dialog owns a draft and commits it through
+/// `apply`, which is the only writer of the URL/cookie for the pair.
 export interface TimeframeSettingsValue {
   timeframe: Timeframe
   from: string | null
   to: string | null
   compare: boolean
   exclude: boolean
-  resolution: ResolutionLevel
+  /// The explicitly persisted level, or `null` when nothing was stored (the
+  /// caller derives the finest available level for the period).
+  resolution: ResolutionLevel | null
   isIndividual: boolean
-  setTimeframe: (timeframe: Timeframe) => void
-  setFrom: (from: string) => void
-  setTo: (to: string) => void
-  setCompare: (compare: boolean) => void
+  apply: (draft: TimeframeSettingsDraft) => void
   setExclude: (exclude: boolean) => void
-  setResolution: (resolution: ResolutionLevel) => void
-}
-
-/// Normalizes an untrusted/absent resolution value to a valid level.
-function normalizeResolution(value: string | null | undefined): ResolutionLevel {
-  return isResolutionLevel(value) ? value : DEFAULT_RESOLUTION
 }
 
 /// Reads the settings from the URL query params; `null` when no `timeframe`
-/// param is present (a bare URL).
+/// param is present (a bare URL). An invalid/absent `resolution` is `null`
+/// (implicit), never a normalised default, so it cannot masquerade as stored.
 function parseUrl(searchParams: URLSearchParams): PersistedTimeframeSettings | null {
   const raw = searchParams.get('timeframe')
   if (!raw || !VALID_TIMEFRAMES.has(raw as Timeframe)) return null
   const from = searchParams.get('from') ?? undefined
   const to = searchParams.get('to') ?? undefined
+  const resolution = searchParams.get('resolution')
   return {
     timeframe: raw as Timeframe,
     from,
     to,
     compare: searchParams.get('compare') === '1',
     exclude: searchParams.get('exclude_new_stations') === '1',
-    resolution: normalizeResolution(searchParams.get('resolution')),
+    ...(isResolutionLevel(resolution) ? { resolution } : {}),
   }
 }
 
@@ -86,7 +92,7 @@ function readCookie(): PersistedTimeframeSettings | null {
         to: parsed.to,
         compare: parsed.compare === true,
         exclude: parsed.exclude === true,
-        resolution: normalizeResolution(parsed.resolution),
+        ...(isResolutionLevel(parsed.resolution) ? { resolution: parsed.resolution } : {}),
       }
     }
   } catch {
@@ -116,7 +122,7 @@ function applyToParams(params: URLSearchParams, settings: PersistedTimeframeSett
   } else {
     params.delete('exclude_new_stations')
   }
-  if (settings.resolution && settings.resolution !== DEFAULT_RESOLUTION) {
+  if (settings.resolution) {
     params.set('resolution', settings.resolution)
   } else {
     params.delete('resolution')
@@ -124,24 +130,23 @@ function applyToParams(params: URLSearchParams, settings: PersistedTimeframeSett
 }
 
 /// Defaults for a bare URL with no cookie: the week timeframe, compare off and
-/// the mid resolution level.
+/// no stored resolution (the caller derives the finest available level).
 const DEFAULTS: PersistedTimeframeSettings = {
   timeframe: 'week',
   compare: false,
   exclude: false,
-  resolution: DEFAULT_RESOLUTION,
 }
 
 /// Default individual range when the user first picks it: the last 90 days.
-function defaultIndividualRange(): { from: string; to: string } {
+export function defaultIndividualRange(): { from: string; to: string } {
   const to = new Date()
   const from = new Date(to.getFullYear(), to.getMonth(), to.getDate() - 90)
   return { from: dateToInput(from), to: dateToInput(to) }
 }
 
-/// Shared timeframe/range/compare settings, persisted in the URL (primary) and
-/// a cookie (fallback). Each page owns one instance bound to its own URL, so
-/// the detail and summary pages keep independent, shareable views.
+/// Shared timeframe/range/compare/resolution settings, persisted in the URL
+/// (primary) and a cookie (fallback). Each page owns one instance bound to its
+/// own URL, so the detail and summary pages keep independent, shareable views.
 export function useTimeframeSettings(
   searchParams: URLSearchParams,
   setSearchParams: (params: URLSearchParams, options?: { replace?: boolean }) => void,
@@ -172,19 +177,33 @@ export function useTimeframeSettings(
   const effective: PersistedTimeframeSettings = urlSettings ?? readCookie() ?? DEFAULTS
   const isIndividual = effective.timeframe === 'individual'
 
-  // Two controlled inputs can fire before React re-renders the dialog (e.g.
-  // From and To filled back to back). Closing over `effective` would let the
-  // second setter overwrite the first with stale defaults, so setters chain
-  // through this short-lived buffer until the next render.
-  const pending = useRef<PersistedTimeframeSettings | null>(null)
-  useEffect(() => {
-    pending.current = null
-  }, [effective])
+  // The single write path of the period/resolution pair: commits the dialog's
+  // draft to the URL and the cookie in one step. The graphs link is derived
+  // from the URL, so this is also the only point that triggers a refetch.
+  const apply = useCallback(
+    (draft: TimeframeSettingsDraft) => {
+      const next: PersistedTimeframeSettings = {
+        timeframe: draft.timeframe,
+        ...(draft.timeframe === 'individual' && draft.from && draft.to
+          ? { from: draft.from, to: draft.to }
+          : {}),
+        compare: draft.compare,
+        exclude: effective.exclude,
+        ...(draft.resolution ? { resolution: draft.resolution } : {}),
+      }
+      const params = new URLSearchParams(searchParams)
+      applyToParams(params, next)
+      setSearchParams(params, { replace: true })
+      setCookie(COOKIE_KEY, JSON.stringify(next), COOKIE_MAX_AGE)
+    },
+    [effective.exclude, searchParams, setSearchParams],
+  )
 
-  const update = useCallback(
-    (mutate: (current: PersistedTimeframeSettings) => PersistedTimeframeSettings) => {
-      const next = mutate(pending.current ?? effective)
-      pending.current = next
+  // The exclude flag is app-global (header + cards + localStorage) and is not
+  // part of the timeframe/resolution pair, so it keeps applying immediately.
+  const setExclude = useCallback(
+    (exclude: boolean) => {
+      const next: PersistedTimeframeSettings = { ...effective, exclude }
       const params = new URLSearchParams(searchParams)
       applyToParams(params, next)
       setSearchParams(params, { replace: true })
@@ -193,78 +212,16 @@ export function useTimeframeSettings(
     [effective, searchParams, setSearchParams],
   )
 
-  const setTimeframe = useCallback(
-    (timeframe: Timeframe) => {
-      if (timeframe === effective.timeframe) return
-      update((current) => {
-        if (timeframe === 'individual') {
-          // Keep the current `compare` value (the box stays disabled but is
-          // restored to this exact value when switching back to a fixed interval).
-          const range =
-            current.timeframe === 'individual' && current.from && current.to
-              ? { from: current.from, to: current.to }
-              : defaultIndividualRange()
-          return { ...current, timeframe, ...range }
-        }
-        return { ...current, timeframe, from: undefined, to: undefined }
-      })
-    },
-    [effective.timeframe, update],
-  )
-
-  const setFrom = useCallback(
-    (from: string) => {
-      if (!isIndividual) return
-      update((current) => ({
-        ...current,
-        from,
-        to: current.to ?? defaultIndividualRange().to,
-      }))
-    },
-    [isIndividual, update],
-  )
-
-  const setTo = useCallback(
-    (to: string) => {
-      if (!isIndividual) return
-      update((current) => ({
-        ...current,
-        from: current.from ?? defaultIndividualRange().from,
-        to,
-      }))
-    },
-    [isIndividual, update],
-  )
-
-  const setCompare = useCallback(
-    (compare: boolean) => update((current) => ({ ...current, compare })),
-    [update],
-  )
-
-  const setExclude = useCallback(
-    (exclude: boolean) => update((current) => ({ ...current, exclude })),
-    [update],
-  )
-
-  const setResolution = useCallback(
-    (resolution: ResolutionLevel) => update((current) => ({ ...current, resolution })),
-    [update],
-  )
-
   return {
     timeframe: effective.timeframe,
     from: isIndividual ? (effective.from ?? null) : null,
     to: isIndividual ? (effective.to ?? null) : null,
     compare: effective.compare,
     exclude: effective.exclude,
-    resolution: effective.resolution,
+    resolution: effective.resolution ?? null,
     isIndividual,
-    setTimeframe,
-    setFrom,
-    setTo,
-    setCompare,
+    apply,
     setExclude,
-    setResolution,
   }
 }
 
