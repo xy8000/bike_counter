@@ -10,6 +10,7 @@ pub mod database_storage_service;
 pub mod job_heartbeat;
 pub mod job_reconciliation_service;
 pub mod job_service;
+pub mod maintenance_service;
 pub mod measurement_rollup_service;
 pub mod measurement_service;
 pub mod opendata_export_service;

@@ -3,6 +3,7 @@
 /// feature used to re-declare.
 
 import { safeBffRequestUrl } from './apiUrl'
+import { fetchPayload } from './maintenance'
 
 /// The wire shape of one HATEOAS link entry: the backend serializes `_links`
 /// values as `LinkDto` (`{ href, templated }`).
@@ -39,9 +40,11 @@ function assertSameOriginResponse(url: string, response: Response): void {
 /// host, another API surface or an unintended BFF endpoint (CSRF/SSRF).
 export async function getJson<T>(url: string): Promise<T> {
   const target = safeBffRequestUrl(url)
-  const response = await fetch(`${target.pathname}${target.search}`)
+  // `fetchPayload` turns a maintenance 503 (or a network error, i.e. the port
+  // is not open yet) into the redirect to `/maintenance`, keeping the caller's
+  // URL; every other non-ok response keeps the familiar error message.
+  const response = await fetchPayload(`${target.pathname}${target.search}`, url)
   assertSameOriginResponse(url, response)
-  if (!response.ok) throw new Error(`${url} responded with ${response.status}`)
   return response.json() as Promise<T>
 }
 

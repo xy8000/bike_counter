@@ -10,6 +10,7 @@ mod counting_stations;
 mod data_sources;
 mod health;
 mod jobs;
+mod maintenance;
 mod measurements;
 mod opendata;
 mod persistent_state;
@@ -20,6 +21,7 @@ pub use self::counting_stations::*;
 pub use self::data_sources::*;
 pub use self::health::*;
 pub use self::jobs::*;
+pub use self::maintenance::*;
 pub use self::measurements::*;
 pub use self::opendata::*;
 pub use self::persistent_state::*;
@@ -44,6 +46,7 @@ use crate::core::domain::database_storage::service_port::DatabaseStorageServiceP
 use crate::core::domain::error::DomainError;
 use crate::core::domain::health::service_port::HealthServicePort;
 use crate::core::domain::jobs::service_port::JobServicePort;
+use crate::core::domain::maintenance::MaintenanceStatusPort;
 use crate::core::domain::measurements::service_port::MeasurementServicePort;
 use crate::core::domain::opendata::service_port::OpenDataServicePort;
 use crate::core::domain::station_analytics::service_port::StationAnalyticsServicePort;
@@ -79,6 +82,9 @@ pub struct RestServices {
     pub opendata_service: Arc<dyn OpenDataServicePort + Send + Sync>,
     /// Dedicated object storage holding the immutable opendata files.
     pub opendata_storage: Arc<dyn AssetStorage>,
+    /// The startup maintenance window; the gate and `/api/v1/maintenance` read
+    /// it. A normal steady-state deployment carries an idle (finished) window.
+    pub maintenance_status: Arc<dyn MaintenanceStatusPort + Send + Sync>,
 }
 
 /// The axum state of the REST and BFF routers.

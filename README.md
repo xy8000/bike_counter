@@ -129,6 +129,31 @@ Operational health endpoints:
   opens a TCP connection per provider, so the call can take as long as the OS
   connect timeout when a host is unreachable.
 
+### Startup maintenance window
+
+The HTTP listener binds **before** the database migrations run, so the web app
+stays reachable while a long migration (e.g. a 13 GB table rewrite) is in
+progress:
+
+- `GET /api/v1/maintenance` — always answered. While the window is active it
+  lists the ordered migration steps, the one running and when it was last
+  validated by a real `SELECT 1` round trip (`lastValidatedAt` plus the server
+  clock in `serverTime`). When idle it answers `{"active": false, "serverTime":
+  "…"}`.
+- Every other `/api/v1` and `/api/bff` route answers `503` with
+  `Retry-After: 5` and `{"maintenance": true, "retryAfterSeconds": 5}` until the
+  migrations finished and the services are published.
+- `/health` and `/health/live` stay `200`; `/health/ready` answers `503` while
+  the window is active (the data routes are not usable yet).
+- The SPA stores the URL the user asked for, renders `/maintenance` with the step
+  list and the running step's `updated X s ago` (or `waiting for the first check`
+  until the heartbeat has actually validated it), and returns to the stored route
+  automatically once the window ends.
+
+The Compose frontend therefore starts as soon as the backend container is
+started (not only when it is healthy), which is what lets nginx serve the
+maintenance page during the migration.
+
 ## Configuration
 
 All configuration lives in a single [`config.toml`](config.toml) file

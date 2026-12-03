@@ -8,6 +8,18 @@ use crate::core::domain::health::{HealthComponent, HealthStatus};
 
 #[utoipa::path(
     get,
+    path = "/health",
+    tag = "Health",
+    responses(
+        (status = 200, description = "Alias of /health/live: the backend process is running", body = HealthDto)
+    )
+)]
+pub async fn get_health() -> Json<HealthDto> {
+    Json(HealthDto::simple("up"))
+}
+
+#[utoipa::path(
+    get,
     path = "/health/live",
     tag = "Health",
     responses(
