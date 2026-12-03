@@ -1,7 +1,6 @@
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Json;
-use uuid::Uuid;
 
 use super::{AppState, DEFAULT_PAGE_LIMIT, DEFAULT_PAGE_OFFSET, blocking, map_domain_error};
 use crate::adapter::driving::rest::dto::{
@@ -82,7 +81,7 @@ pub async fn list_measurements_raw(
     path = "/api/v1/measurements/{id}",
     tag = "Measurements",
     params(
-        ("id" = Uuid, Path, description = "Measurement UUID")
+        ("id" = i64, Path, description = "Measurement id")
     ),
     responses(
         (status = 200, description = "Measurement found", body = MeasurementDto),
@@ -92,7 +91,7 @@ pub async fn list_measurements_raw(
 )]
 pub async fn get_measurement_by_id(
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<i64>,
 ) -> Result<Json<MeasurementDto>, (StatusCode, Json<ErrorResponseDto>)> {
     let service = state.measurement_service.clone();
     let measurement_id = measurement_vo::Id(id);

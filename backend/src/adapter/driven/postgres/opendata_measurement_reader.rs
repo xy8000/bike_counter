@@ -181,9 +181,9 @@ mod tests {
             setup_client
                 .execute(
                     "INSERT INTO measurements \
-                     (id, value, channel_id, timestamp, resolution_seconds) \
-                     VALUES ($1, $2, $3, $4, $5)",
-                    &[&Uuid::new_v4(), &value, &channel_id, &at(ts), &3600i64],
+                     (value, channel_id, timestamp, resolution_seconds) \
+                     VALUES ($1, $2, $3, $4)",
+                    &[&value, &channel_id, &at(ts), &3600i64],
                 )
                 .unwrap();
         }
@@ -214,7 +214,7 @@ mod tests {
         );
         let _ = measurement_vo::ResolutionSeconds(3600);
         let _ = Measurement {
-            id: measurement_vo::Id(Uuid::new_v4()),
+            id: measurement_vo::Id(0),
             value: measurement_vo::Value(1),
             channel_id: measurement_vo::ChannelId(channel_id),
             timestamp: measurement_vo::Timestamp(at("2026-09-05T10:00:00Z")),

@@ -5,6 +5,10 @@ pub enum DomainError {
     Database(String),
     Provider(String),
     NotFound(Uuid),
+    /// A measurement addressed by its surrogate key was not found. Measurement
+    /// ids are `bigint` identities, so [`DomainError::NotFound`] (which carries a
+    /// [`Uuid`]) cannot describe them.
+    MeasurementNotFound(i64),
     /// A query parameter or filter value is invalid (mapped to HTTP 400).
     InvalidQuery(String),
     /// The requested resolution cannot be served for the requested period: the

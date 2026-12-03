@@ -179,8 +179,9 @@ fn applied_migration_versions(
 const MIGRATION_ADVISORY_LOCK_KEY: i64 = i64::from_be_bytes(*b"bike_ctr");
 
 /// Applies every pending migration step by step on a dedicated connection (no
-/// statement timeout, because a backfill may legitimately run for minutes),
-/// holding the migration advisory lock for the entire run.
+/// statement timeout, because a backfill or a table rewrite may legitimately run
+/// for minutes; a 10 s `lock_timeout`, because waiting for a lock is never part
+/// of the plan), holding the migration advisory lock for the entire run.
 ///
 /// The `observer` is notified before the migration executes (so the maintenance
 /// window shows the step that is actually running), after a successful step and
@@ -193,13 +194,25 @@ pub fn run_pending_migrations(
     configuration: &DatabaseConfiguration,
     observer: &mut dyn MigrationObserver,
 ) -> Result<Vec<String>, DomainError> {
-    let config = match connection_config(configuration) {
+    let mut config = match connection_config(configuration) {
         Ok(config) => config,
         Err(error) => {
             observer.run_failed(&error);
             return Err(error);
         }
     };
+    // DDL in the window takes ACCESS EXCLUSIVE on `measurements`. Without a lock
+    // timeout such a request queues behind any session that still holds a lock on
+    // the table, and every later reader queues behind the request — one idle
+    // transaction would freeze the table for the whole window while the
+    // migration sits in `pg_locks`, apparently doing nothing. Ten seconds turns
+    // that into a visible failure of the step, which the maintenance page names.
+    //
+    // Deliberately asymmetric with the pooled connections' statement_timeout:
+    // waiting for a lock is never legitimate here, while the V34 heap rewrite is
+    // legitimately minutes long. So only the lock wait is bounded; the statement
+    // itself is not.
+    config.options("-c lock_timeout=10s");
     let mut client = match connect_with_retry(&config) {
         Ok(client) => client,
         Err(error) => {

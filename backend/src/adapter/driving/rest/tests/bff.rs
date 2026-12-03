@@ -227,7 +227,7 @@ async fn bff_sidebar_stats_counts_bikes_on_the_last_day() {
             .and_utc()
     };
     let measurement = Measurement {
-        id: measurement_vo::Id(Uuid::new_v4()),
+        id: measurement_vo::Id(0),
         value: measurement_vo::Value(17),
         channel_id: measurement_vo::ChannelId(fixtures::CHANNEL_ID_A),
         timestamp: measurement_vo::Timestamp(yesterday_noon),
@@ -1737,7 +1737,7 @@ async fn bff_station_summary_aggregates_per_station_data() {
             .and_utc()
     };
     let measurement = Measurement {
-        id: measurement_vo::Id(Uuid::new_v4()),
+        id: measurement_vo::Id(0),
         value: measurement_vo::Value(17),
         channel_id: measurement_vo::ChannelId(fixtures::CHANNEL_ID_A),
         timestamp: measurement_vo::Timestamp(yesterday_noon),
