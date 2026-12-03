@@ -2623,6 +2623,23 @@ mod tests {
         );
         assert_eq!(pkey_columns, vec!["id".to_string()]);
 
+        // V34 names the sequence explicitly, so the rename in V35 does not leave
+        // the live sequence called measurements_measurement_id_seq.
+        let sequences = column_names(
+            &mut client,
+            "SELECT c.relname \
+               FROM pg_class c \
+               JOIN pg_depend d ON d.objid = c.oid AND d.deptype = 'i' \
+               JOIN pg_class t ON t.oid = d.refobjid \
+              WHERE c.relkind = 'S' AND t.relname = 'measurements' \
+              ORDER BY c.relname",
+        );
+        assert_eq!(
+            sequences,
+            vec!["measurements_id_seq".to_string()],
+            "the identity sequence must carry the final column name"
+        );
+
         // V33's index is gone; the unique constraint it was redundant to survived.
         let dropped: bool = client
             .query_one(

@@ -1,11 +1,25 @@
 -- V34 — add the bigint identity column that becomes the measurement id in V35.
 --
 -- Cost: full table rewrite (~13 GB heap; the three remaining indexes are rebuilt
---   from the new heap too). ACCESS EXCLUSIVE on `measurements` for the whole
---   rewrite — this is the step the maintenance window exists for.
--- Reversible: yes. `ALTER TABLE measurements DROP COLUMN measurement_id;` drops
---   the column together with its sequence and is catalog-only, because the
---   rewrite already compacted the heap. The UUID `id` is untouched until V35.
+--   from the new heap too) plus the WAL for all of it. ACCESS EXCLUSIVE on
+--   `measurements` for the whole rewrite — this is the step the maintenance
+--   window exists for. Budget roughly 30 GB of free space, not one extra heap:
+--   old heap + new heap + the rebuilt indexes + WAL all have to fit at once.
+-- Reversible: only in the narrow sense. `ALTER TABLE measurements DROP COLUMN
+--   measurement_id;` restores the *schema*, but DROP COLUMN is catalog-only: it
+--   does not give back the 8 B/row the column occupies and does not restore the
+--   pre-V34 tuple layout. The heap stays rewritten (and now carries a dead
+--   column) until a VACUUM FULL or pg_repack; the space becomes reusable by
+--   later rows but is not returned to the volume. A rollback also requires
+--   rolling back the code change that stopped naming `id` in the INSERTs:
+--   without that, the adapter keeps writing rows whose id it no longer reads.
+--   The UUID `id` itself is untouched until V35.
+--
+-- Why the sequence is named explicitly: the default name for an identity is
+-- <table>_<column>_seq, i.e. `measurements_measurement_id_seq`. V35 renames the
+-- column to `id` but does not rename its sequence, so the live sequence would
+-- carry the staging name forever. `SEQUENCE NAME measurements_id_seq` gives it
+-- the name the column will have.
 --
 -- Why a rewrite: a column with a volatile default (`nextval`, which is what an
 -- identity is) cannot be added without materializing a value for every existing
@@ -24,7 +38,10 @@
 -- NOT NULL, so every copied row gets a value from the same sequence in the same
 -- transaction; the column is the sequence's only writer and ACCESS EXCLUSIVE
 -- blocks concurrent inserts for the duration of the rewrite. `nextval` is
--- non-transactional, so a failed V34 burns sequence values but can never hand
--- out one twice.
+-- non-transactional, so values a *committed* run handed out are never reused,
+-- but a failed V34 burns nothing: the identity's sequence is created by this
+-- same transaction and is removed by this same rollback, so a retry starts at 1
+-- again. Either way, no value can be handed out twice.
 ALTER TABLE measurements
-    ADD COLUMN measurement_id BIGINT GENERATED ALWAYS AS IDENTITY;
+    ADD COLUMN measurement_id BIGINT GENERATED ALWAYS AS IDENTITY
+        (SEQUENCE NAME measurements_id_seq);

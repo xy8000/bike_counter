@@ -669,7 +669,8 @@ impl DataImportService {
 }
 
 /// Converts provider measurement records into persisted entities: the core
-/// generates a fresh UUID per measurement and attaches the channel id.
+/// leaves the row id at its placeholder and attaches the channel id; the
+/// database assigns the real id (the identity column is not part of the INSERT).
 fn to_measurements(records: Vec<MeasurementRecord>, channel_id: Uuid) -> Vec<Measurement> {
     records
         .into_iter()

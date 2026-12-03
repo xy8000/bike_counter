@@ -10,12 +10,16 @@ Status: implemented
 | --- | --- | --- |
 | `measurements_pkey` | `id` | **nobody** — no query filters by measurement id |
 | `measurements_channel_timestamp_resolution_key` | `channel_id, timestamp, resolution_seconds` | idempotent upserts, channel pages, overlap guard |
-| `measurements_channel_resolution_time_idx` | `channel_id, resolution_seconds, timestamp` | the overlap guard, which the unique constraint already serves |
+| `measurements_channel_resolution_time_idx` | `channel_id, resolution_seconds, timestamp` | the overlap guard; the unique key serves it less precisely (see V33) |
 | `measurements_timestamp_idx` | `timestamp` INCLUDE (channel, resolution, value) | windowed sums, index-only |
 
-At the measured row shape (~287 B, see plan 198's analysis) the redundant index and the UUID
-primary key are **~84 B/row, ~2.9 GB of the 13 GB** — for a column (the id) that only exists to
-make debugging easier.
+At the measured row shape (~287 B, see plan 198's analysis) the redundant index
+and the UUID primary key cost **~84 B/row, ~2.9 GB of the 13 GB** — for a column
+(the id) that only exists to make debugging easier. Of that, the part V33 and V35
+actually reclaim immediately is index-only: the two btrees (~1.5 GB each at
+48 M rows). The 16 B/row of UUID data in the heap are **not** reclaimed by V35
+(`DROP COLUMN` is catalog-only); that part of the saving only materializes after
+a heap rewrite — a `VACUUM FULL`, or `pg_repack` if the table must stay online.
 
 Decisions from the operator:
 
@@ -32,17 +36,32 @@ Decisions from the operator:
 ### Migrations (each one is a maintenance step, see 199)
 
 1. `V33__drop_measurements_overlap_index.sql`
-   `DROP INDEX IF EXISTS measurements_channel_resolution_time_idx;`
-   Cheap, no rewrite. Verify the overlap guard still uses
-   `measurements_channel_timestamp_resolution_key` (`EXPLAIN` on the guard's `EXISTS` query).
+   Guarded drop: a `DO` block raises if
+   `to_regclass('public.measurements_channel_resolution_time_idx')` is null, then
+   `DROP INDEX` without `IF EXISTS`. A missing index means the schema is not the
+   one V14 leaves behind, and a silent no-op would leave the operator believing
+   the index is gone. Cheap, no rewrite.
+   The unique key still serves the guard's `ORDER BY … LIMIT 1` lookup, but the
+   `resolution_seconds` term does not narrow the range: the scan walks back
+   through the channel's entries and skips the other resolutions. That is one
+   index entry in the normal single-resolution channel and up to the channel's
+   finer-resolution history when it switched widths — measured on a synthetic
+   fixture: 6 buffers / 0.03 ms with the three-column index, 152 buffers /
+   1.05 ms without it. Verify the guard plan on the real database
+   (`EXPLAIN` on the guard's query — an `Index Scan Backward`, see below).
 
 2. `V34__measurements_id_bigint_add.sql`
-   `ALTER TABLE measurements ADD COLUMN measurement_id bigint GENERATED ALWAYS AS IDENTITY;`
+   `ALTER TABLE measurements ADD COLUMN measurement_id bigint GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME measurements_id_seq);`
    Table rewrite, 13 GB, ACCESS EXCLUSIVE — the reason this release needs a window.
+   The sequence is named explicitly so the live sequence is not left called
+   `measurements_measurement_id_seq` after V35 renames the column.
 
 3. `V35__measurements_id_bigint_swap.sql`
-   Drop the UUID primary key, drop the `id` column, rename `measurement_id` to `id`, add the
-   primary key on it. Index build over ~48 M rows.
+   Guards (same transaction): abort unless `measurement_id` exists and is
+   `bigint`, and unless `id` is still `uuid` — so a re-application cannot drop
+   the live id. Then drop the UUID primary key, drop the `id` column, rename
+   `measurement_id` to `id`, add the primary key on it. Index build over ~48 M
+   rows.
 
 Each step is its own migration file so the maintenance page names it and the log line is
 truthful: `maintenance step started name=V34__measurements_id_bigint_add`.
@@ -54,6 +73,11 @@ truthful: `maintenance step started name=V34__measurements_id_bigint_add`.
   `id` (the database generates it); row mapping reads an `i64`. `RETURNING` is not needed —
   nothing reads the id back.
 - Tests that fabricate a `Measurement` use `Id(0)` (the id is not part of any assertion).
+- The migration connection (`adapter/driven/postgres/pool.rs`) sets
+  `lock_timeout = 10s` and deliberately no `statement_timeout`: a session that
+  still holds a lock on `measurements` makes the step fail visibly after ten
+  seconds instead of queueing an ACCESS EXCLUSIVE request that freezes every
+  later reader, while the rewrite itself is allowed to run for minutes.
 - The BFF DTOs and the OpenData export do not expose the id (verified). **The REST
   contract does**: `GET /api/v1/measurements/{id}` exists and `MeasurementDto` /
   `RawMeasurementDto` carry `id`, so that path parameter and both fields move to `i64`
@@ -61,25 +85,40 @@ truthful: `maintenance step started name=V34__measurements_id_bigint_add`.
 
 ## Operational notes
 
-- **Backup first.** The rewrite is one-way. The window starts with a `pg_dump` of the schema plus
-  a check that it completed; without that, a failed swap leaves a table without an id.
-- **Disk.** The rewrite needs roughly one extra copy of the heap plus the new index: ~15 GB free
-  before starting. `V34` fails cleanly if the volume fills (transaction rollback), and the
-  maintenance page will show the failed step.
+- **No backup step.** The operator does not want one and nothing in the repository
+  performs or checks one; there is no runbook. The rewrite and the swap are
+  one-way: if you want a way back, take your own dump before the window, and know
+  that restoring it also undoes everything else the window wrote.
+- **Disk.** Budget roughly **30 GB** free before starting: the old heap, the new
+  heap, the rebuilt indexes and the WAL for all of it coexist during V34. `V34`
+  fails cleanly if the volume fills (transaction rollback), and the maintenance
+  page will show the failed step.
 - **Time.** Measured guess for 48 M rows on a small VM: 10–30 min. The page exists so nobody has
   to guess; the log lines give the real numbers afterwards.
-- **Rollback.** Before `V35` the old column is still there, so `V34` alone is reversible with a
-  `DROP COLUMN`. `V35` is the point of no return — that is why it is its own step.
-- **Afterwards:** `pg_repack` is *not* needed, the rewrite has already compacted the heap; the
-  dead tuples from the dropped column disappear with it.
+- **Rollback.** Before `V35` the old column is still there, so `V34` is undone at
+  the schema level with `DROP COLUMN measurement_id` — but `DROP COLUMN` is
+  catalog-only: it does not give back the 8 B/row and does not restore the old
+  tuple layout, so the heap stays rewritten (space reusable, not returned). Undoing
+  V34 also requires rolling back the code that stopped naming `id`. `V35` is the
+  point of no return — that is why it is its own step.
+- **Afterwards:** the UUID bytes in the heap are still there. `pg_repack` (or
+  `VACUUM FULL`, which blocks writes) is needed to reclaim them; the dropped
+  column's tuples are *not* removed by V35 itself.
+- **Contract.** The id stops being a UUID: `GET /api/v1/measurements/{id}` takes an
+  integer, and the `id` field of both measurement DTOs is a JSON number. That is a
+  breaking API change for any client that parses or compares those ids.
 
 ## Verification
 
 - `EXPLAIN (ANALYZE, BUFFERS)` on the three read paths (channel page range, windowed sum,
-  overlap guard) before and after: no sequential scans introduced, the index-only path survives.
+  overlap guard) before and after: no sequential scans introduced. The guard's
+  plan is an `Index Scan Backward` (not index-only — it selects `interval_end`,
+  which is in neither index), and it now reads past newer rows at other
+  resolutions before it finds the predecessor; that cost is the accepted trade.
 - REST suite (173 tests) and the analytics suite (99) green against the migrated schema in CI.
-- A migration test that runs the three statements against an empty database and asserts the final
-  shape (`id` is `bigint`, `NOT NULL`, identity, PK; the dropped index is gone).
+- A migration test that runs the three migrations against a fresh database and asserts the final
+  shape (`id` is `bigint`, `NOT NULL`, identity, PK; the sequence is
+  `measurements_id_seq`; the dropped index is gone).
 - On the operator's database: row count before/after must match, and
   `SELECT max(id) FROM measurements` must be ~= the row count (sequential ids prove the rewrite
   did not copy garbage).
@@ -103,17 +142,36 @@ truthful: `maintenance step started name=V34__measurements_id_bigint_add`.
 - **`DomainError::NotFound(Uuid)` could not carry a measurement id**, so
   `DomainError::MeasurementNotFound(i64)` was added and mapped to the same 404 body.
   Widening `NotFound` to a string id would have touched every UUID-keyed entity.
-- **The guard's index was measured before it was dropped.** On a 2 M-row PostgreSQL 17
-  fixture the guard already ran as an index-only backward scan on
-  `measurements_channel_timestamp_resolution_key` *with* the redundant index present
-  (2 buffers); after V33 the plan is byte-for-byte the same cost. The committed test
-  asserts rejection functionally instead of reading a plan.
-- **Verified on a real PostgreSQL 17** (no Docker here): V1→V35 applied by refinery on a
-  fresh database; V34 assigned 1..N to existing rows in heap order and left the sequence
-  at N; V35 took 0.4 s on 2 M rows; the adapter's id-less INSERT returned 1, 2, 3; a
-  duplicate raised `23505` and an overlap `23514`.
+- **The guard is served by the unique key, but not identically.** The guard's query
+  is equality on `channel_id`, a backward `timestamp` range and
+  `resolution_seconds = $2`. With `measurements_channel_timestamp_resolution_key`
+  that last term appears in the plan as a third `Index Cond` but does not narrow
+  the scan range, because `resolution_seconds` is the third column: the backward
+  scan walks the channel's entries below the query timestamp and discards the
+  other resolutions until it finds the predecessor. On a synthetic fixture (one
+  channel, 100 days of 300 s rows, 900 s rows only in its first five days) the
+  guard went from 6 buffers / 0.03 ms with the three-column index to 152 buffers /
+  1.05 ms without it. A single-resolution channel — the normal shape — matches on
+  the first entry and costs what it did before. The operator accepted that trade
+  for ~1.5 GB and one index of write amplification. The committed test asserts
+  the guard functionally instead of reading a plan.
+- **Verified on PostgreSQL 17** (a local cluster, not Docker): V1→V35 applied by
+  refinery — the same engine the backend uses, with the migration connection's
+  `lock_timeout` — on a fresh database (final shape: `id bigint NOT NULL identity
+  ALWAYS`, sequence `measurements_id_seq`, `measurements_pkey` on `id`, the V33
+  index gone, the unique key and the overlap trigger still there; an id-less
+  INSERT returned 1, 2, 3). On a 300 000-row populated database,
+  V33→V35 applied in one refinery run (0.47 s): the row count stayed 300 000,
+  `min(id)=1` / `max(id)=300000` / `count(DISTINCT id)=300000`, the sequence sat
+  at 300 000, a second refinery run applied 0 steps (so V35 cannot re-run), a
+  duplicate raised `23505` and an overlap `23514`. Rolling back a V34 attempt left
+  no sequence and no column behind, and the retry still numbered rows from 1. The
+  V35 guards rejected a manual re-application (`measurement_id` missing), a
+  non-bigint staging column (`integer`) and a non-uuid `id` (`text`) without
+  touching the table. A `lock_timeout` of 2 s cancelled an `ALTER TABLE` queued
+  behind an open read transaction in 2.0 s.
 - **No backup step** is performed, required or documented by the code (operator
-  instruction); the window's runbook owns that.
+  instruction). There is no runbook; the migration headers state that plainly.
 
 ## Manual EXPLAIN for the operator
 
@@ -133,9 +191,20 @@ SELECT m.timestamp,
  LIMIT 1;
 ```
 
-Expected: `Index Only Scan Backward using measurements_channel_timestamp_resolution_key`,
-`Heap Fetches: 0`, and no `Seq Scan`. A sequential scan here means the unique key is
-missing or the statistics are stale — not that the dropped index was needed.
+Expected: `Index Scan Backward using measurements_channel_timestamp_resolution_key`
+with `channel_id = …`, `timestamp < …` and `resolution_seconds = 900` all shown as
+`Index Cond` — the last one is evaluated on the index entries but does **not**
+narrow the range, so `Rows Removed by Filter`-style skipping happens inside the
+scan: on a channel that once emitted 300 s data, expect the buffers to grow with
+the number of finer-resolution rows newer than the predecessor (measured: 152
+buffers vs 6 with the dropped index). It cannot be an `Index Only Scan`: the query
+selects `interval_end`, which is in neither index, so each candidate row that
+survives costs a heap fetch. There must be no `Seq Scan`; a sequential scan means
+the unique key is missing or the statistics are stale — not that the dropped index
+was needed. A plan on `measurements_timestamp_idx` is also possible when the range
+is selective and the table has few channels; that scan is over the whole table's
+range and filters `channel_id`, so it is the worse plan and a sign that the
+statistics do not reflect the real channel distribution.
 
 The other two read paths, unchanged by this work, are the channel page
 (`WHERE channel_id = … ORDER BY timestamp DESC LIMIT 5000`, unique key backward scan) and
@@ -144,16 +213,19 @@ the windowed sum (`WHERE timestamp >= … AND timestamp < …`, index-only scan 
 
 ## Definition of done
 
-- [x] V33 drops `measurements_channel_resolution_time_idx` (`IF EXISTS`, catalog-only).
-- [x] V34 adds `measurement_id BIGINT GENERATED ALWAYS AS IDENTITY` (rewrite, reversible).
-- [x] V35 drops the UUID primary key and column, renames the identity column, recreates
+- [x] V33 drops `measurements_channel_resolution_time_idx` behind a guard that
+      raises when it is missing (no `IF EXISTS`, no silent no-op).
+- [x] V34 adds `measurement_id BIGINT GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME
+      measurements_id_seq)` (rewrite, reversible at the schema level only).
+- [x] V35 guards the swap (staging column present and bigint, live `id` still uuid),
+      drops the UUID primary key and column, renames the identity column, recreates
       `measurements_pkey` (one-way; stated in its header).
 - [x] `value_objects::Id(pub i64)`; both adapter `INSERT`s stop naming `id`; row mapping
       reads `i64`; fixtures use `Id(0)`.
 - [x] REST by-id path parameter and both DTO fields retyped to `i64`.
-- [x] Migration test on a fresh database: identity shape, PK, dropped index, surviving
-      unique constraint, duplicate and overlap rejection, sequential ids from an id-less
-      INSERT (runs in CI's Docker Postgres).
+- [x] Migration test on a fresh database: identity shape, sequence name, PK, dropped
+      index, surviving unique constraint, duplicate and overlap rejection, sequential
+      ids from an id-less INSERT (runs in CI's Docker Postgres).
 - [x] `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `core::` (484) and
       `adapter::driving::` (196) green locally; every local test failure is
       `adapter::driven::postgres::*` with `SocketNotFoundError` (no Docker daemon here).
