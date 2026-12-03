@@ -1,6 +1,6 @@
 # 200 — Slim the measurement row: drop the redundant index, move the id to bigint
 
-Status: implemented
+Status: merged as `03e3a42` (#103)
 
 ## Why
 

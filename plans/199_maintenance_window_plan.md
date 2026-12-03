@@ -1,6 +1,6 @@
 # 199 — Maintenance window: a progress-aware page instead of a white error
 
-Status: implemented
+Status: merged as `556dc74` (#102)
 
 ## Problem
 
