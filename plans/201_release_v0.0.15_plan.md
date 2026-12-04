@@ -1,6 +1,6 @@
 # 201 — Release v0.0.15
 
-Status: prepared — tag `v0.0.15` created, publication pending
+Status: released — tag `v0.0.15` published, images verified
 
 ## Scope
 
@@ -66,10 +66,29 @@ top-level `package-lock.json` fields, both image tags in `docker-compose.yml`, R
 
 - [x] every version string says `0.0.15`
 - [x] plans 199 and 200 say merged, with their squash SHAs
-- [ ] the release-prep PR is green and merged
-- [ ] `main`'s CI for the merge commit is green
-- [ ] annotated, signed tag `v0.0.15` pushed
-- [ ] images verified against the registry (`0.0.15` == `latest`, both architectures)
+- [x] the release-prep PR is green and merged — #104, squash `af00a57`
+- [x] `main`'s CI for the merge commit is green — run `47187444125`
+- [x] annotated, signed tag `v0.0.15` pushed
+- [x] images verified against the registry (`0.0.15` == `latest`, both architectures)
+
+## Outturn
+
+| | |
+| --- | --- |
+| Merge commit | `af00a572d8c3aea6bf4d42a43064cbbbf9451a27` (#104) |
+| Tag | `v0.0.15`, annotated and signed (`Xy8000_Agent_Hermes`) |
+| Release run | `47188427766`, success — audit, backend, frontend, GitHub release |
+| GitHub release | published 2026-12-03T21:42:20Z, not draft, not prerelease |
+| Backend image | `sha256:d03e200da92273b5f3165677d9fa67ec2e28b52ff95fc571cae2416e92f31c14` |
+| Frontend image | `sha256:6c8426fbc6e0c342cf0598a3138a1c97235a85a8bce33995ad4b4e56b347b6bb` |
+
+Both `0.0.15` and `latest` resolve to the digest above, `amd64` + `arm64` present for both
+images (`scripts/verify-image-digests.py`, exit 0).
+
+The maintenance window is exercised on the first boot after this tag: V33–V35 run before the
+services are published, and the SPA shows the maintenance page while they do. That boot has not
+been observed here — it happens on the operator's instance, which is not reachable from this
+container.
 
 ## Out of scope
 
