@@ -7,13 +7,15 @@ import {
   formatNumber,
   formatPercent,
   formatTimestamp,
+  formatWeekday,
 } from './format'
 
 describe('formatNumber', () => {
-  it('formats with the de-DE grouping separator', () => {
+  it('groups thousands with commas and keeps a dot decimal', () => {
     expect(formatNumber(0)).toBe('0')
-    expect(formatNumber(1234)).toBe('1.234')
-    expect(formatNumber(1000000)).toBe('1.000.000')
+    expect(formatNumber(1234)).toBe('1,234')
+    expect(formatNumber(31_130)).toBe('31,130')
+    expect(formatNumber(1000000)).toBe('1,000,000')
   })
 })
 
@@ -24,22 +26,40 @@ describe('formatTimestamp', () => {
     expect(formatTimestamp('not-a-date')).toBe('never')
   })
 
-  it('formats a valid ISO timestamp as a short de-DE date-time', () => {
-    // de-DE short date uses a two-digit year ("15.06.24, 14:00"); a regex keeps
-    // the assertion independent of the runner's time zone.
-    expect(formatTimestamp('2024-06-15T12:00:00Z')).toMatch(/^\d{2}\.\d{2}\.\d{2}, \d{2}:\d{2}$/)
+  it('formats a valid ISO timestamp as a short day-month-year en-GB date-time', () => {
+    // The short style renders day/month/year with a 24-hour time
+    // ("15/06/2024, 14:00"); a regex keeps the assertion independent of the
+    // runner's time zone.
+    expect(formatTimestamp('2024-06-15T12:00:00Z')).toMatch(/^\d{2}\/\d{2}\/\d{4}, \d{2}:\d{2}$/)
   })
 })
 
 describe('formatFullDate', () => {
-  it('formats a local date as dd.MM.yyyy', () => {
-    expect(formatFullDate(new Date(1998, 11, 31).getTime())).toBe('31.12.1998')
+  it('formats a local date as DD/MM/YYYY', () => {
+    expect(formatFullDate(new Date(1998, 11, 31).getTime())).toBe('31/12/1998')
   })
 })
 
 describe('formatFullDateTime', () => {
-  it('formats a local date-time with date and time components', () => {
-    expect(formatFullDateTime(new Date(1998, 11, 31, 14, 5).getTime())).toMatch(/31\.12\.1998/)
+  it('formats a local date-time with date and a 24-hour time', () => {
+    expect(formatFullDateTime(new Date(1998, 11, 31, 14, 5).getTime())).toBe('31/12/1998, 14:05')
+  })
+})
+
+describe('formatWeekday', () => {
+  it('names ISO weekdays in English', () => {
+    // 1 = Monday .. 7 = Sunday, long form for the key-fact boxes.
+    expect(formatWeekday(1)).toBe('Monday')
+    expect(formatWeekday(3)).toBe('Wednesday')
+    expect(formatWeekday(7)).toBe('Sunday')
+  })
+
+  it('shortens weekdays without a trailing dot', () => {
+    // The axis form: de-DE printed "Mo.", en-GB prints "Mon" (no dot), which is
+    // the shape the e2e tick assertion pins.
+    expect(formatWeekday(1, 'short')).toBe('Mon')
+    expect(formatWeekday(3, 'short')).toBe('Wed')
+    expect(formatWeekday(7, 'short')).toBe('Sun')
   })
 })
 

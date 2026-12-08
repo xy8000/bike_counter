@@ -451,7 +451,7 @@ test('the Last-30-days hourly x-axis shows unique dated labels, not repeated 00:
   // 30 days + the derived high (Hour) slot of the 30-day set = ~720 hourly
   // buckets. The regression labelled every visible tick with the bare
   // time-of-day, so they all collapsed to "00:00"; the fix dates each label
-  // (`dd.MM., HH:mm`).
+  // (`dd/MM, HH:mm`).
   await dialog.getByRole('button', { name: 'Last 30 days', exact: true }).click()
   await dialog.getByRole('button', { name: 'Apply' }).click()
   await expect(page).toHaveURL(/[?&]timeframe=last_30_days/)
@@ -464,7 +464,7 @@ test('the Last-30-days hourly x-axis shows unique dated labels, not repeated 00:
   expect(labels.length).toBeGreaterThan(3)
   expect(labels.every((label) => label !== '00:00')).toBe(true)
   expect(new Set(labels).size).toBeGreaterThan(1)
-  expect(labels.every((label) => /^\d{2}\.\d{2}\., \d{2}:\d{2}$/.test(label))).toBe(true)
+  expect(labels.every((label) => /^\d{2}\/\d{2}, \d{2}:\d{2}$/.test(label))).toBe(true)
 })
 
 test('the This-year weekly x-axis shows each month once, no JanJanFebFeb', async ({ page }) => {

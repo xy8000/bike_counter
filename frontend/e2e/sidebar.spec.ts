@@ -137,8 +137,8 @@ test('the sidebar lists stations by last-day count, busiest first', async ({ pag
   // replaces the per-row stats skeleton before reading the order.
   await expect(rows.first().getByText('bikes / last day')).toBeVisible()
 
-  // Read each row's station name and its formatted last-day count. Counts use
-  // the de-DE thousands separator, so strip '.'/',' to recover the integer.
+  // Read each row's station name and its formatted last-day count. Counts are
+  // grouped with a comma, so strip '.'/',' to recover the integer.
   const entries = await rows.evaluateAll((items) =>
     items.map((item) => {
       const name =

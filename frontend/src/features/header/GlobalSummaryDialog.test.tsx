@@ -67,7 +67,7 @@ describe('GlobalSummaryDialog', () => {
 
     expect(screen.getByText('Updated')).toBeInTheDocument()
     expect(screen.queryByText('never')).not.toBeInTheDocument()
-    expect(screen.getByText(/^\d{2}\.\d{2}/)).toBeInTheDocument()
+    expect(screen.getByText(/^\d{2}\/\d{2}/)).toBeInTheDocument()
   })
 
   it('renders the storage section below the counting facts', async () => {

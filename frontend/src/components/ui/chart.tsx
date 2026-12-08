@@ -4,6 +4,7 @@ import * as React from 'react'
 import * as RechartsPrimitive from 'recharts'
 import type { DefaultLegendContentProps, TooltipContentProps } from 'recharts'
 
+import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 // Format: { THEME_NAME: CSS_SELECTOR }. The dark rules are emitted inside a
@@ -99,6 +100,15 @@ ${colorConfig
 }
 
 const ChartTooltip = RechartsPrimitive.Tooltip
+
+/// Recharts hands tooltip values over as `number | string | array`. Numbers go
+/// through the shared locale formatter, so the tooltip groups thousands exactly
+/// like the axes and the metric cards do (and never falls back to the browser's
+/// own locale); anything else renders as-is.
+function formatTooltipValue(value: unknown): string {
+  if (typeof value === 'number') return formatNumber(value)
+  return Array.isArray(value) ? value.join(', ') : String(value)
+}
 
 const ChartTooltipContent = React.forwardRef<
   HTMLDivElement,
@@ -228,7 +238,7 @@ const ChartTooltipContent = React.forwardRef<
                       </div>
                       {item.value && (
                         <span className="font-mono font-medium tabular-nums text-foreground">
-                          {item.value.toLocaleString()}
+                          {formatTooltipValue(item.value)}
                         </span>
                       )}
                     </div>

@@ -1,8 +1,27 @@
 /// Locale-aware formatting helpers shared across the UI.
 ///
-/// The single `LOCALE` constant is the central place to switch the UI language
-/// later (e.g. `de-DE` → `en-GB`): every formatter below derives from it.
-export const LOCALE = 'de-DE'
+/// The interface is English-only, so the formatters must render English dates,
+/// weekdays and numbers too. `en-GB` keeps the European ordering the German
+/// locale used to provide — 24-hour times (`14:05`), day-month-year dates
+/// (`31/12/1998`) and comma-grouped thousands (`31,130`) — without the German
+/// month and weekday names.
+///
+/// Pinned deliberately: do not switch this to a browser-derived locale
+/// (`navigator.language`) or back to `de-DE`. Every visible string in this app is
+/// written in English, so a per-visitor locale mixes German weekday and month
+/// names into an otherwise English page (`Busiest weekday: Mittwoch`, issue
+/// #107). The unit and e2e suites pin the English forms as well.
+export const LOCALE = 'en-GB'
+
+/// English weekday name for an ISO weekday (1 = Monday … 7 = Sunday) in the
+/// given [`Intl`] width (`long` → `Wednesday`, `short` → `Wed`).
+///
+/// 2021-01-04 is a Monday, so ISO 1..7 maps onto that local week; this is the
+/// single source of weekday names for axis ticks and summary facts.
+export function formatWeekday(weekday: number, style: 'long' | 'short' = 'long'): string {
+  const date = new Date(2021, 0, 4 + (weekday - 1))
+  return date.toLocaleDateString(LOCALE, { weekday: style })
+}
 
 export function formatNumber(value: number): string {
   return new Intl.NumberFormat(LOCALE).format(value)
@@ -15,7 +34,7 @@ export function formatTimestamp(iso: string | null): string {
   return date.toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' })
 }
 
-/// Calendar month (`Dezember 2026`) for month-granular labels such as the
+/// Calendar month (`December 2026`) for month-granular labels such as the
 /// coverage answer's expiry. A missing/unparsable instant renders a neutral
 /// fallback so the label never claims a month it does not know.
 export function formatMonth(iso: string | null): string {
@@ -25,7 +44,7 @@ export function formatMonth(iso: string | null): string {
   return date.toLocaleDateString(LOCALE, { month: 'long', year: 'numeric' })
 }
 
-/// Full date reference (`31.12.1998`) for chart tooltips.
+/// Full date reference (`31/12/1998`) for chart tooltips.
 export function formatFullDate(time: number): string {
   return new Date(time).toLocaleDateString(LOCALE, {
     day: '2-digit',
@@ -34,7 +53,7 @@ export function formatFullDate(time: number): string {
   })
 }
 
-/// Full date + time reference (`31.12.1998, 14:00`) for chart tooltips.
+/// Full date + time reference (`31/12/1998, 14:00`) for chart tooltips.
 export function formatFullDateTime(time: number): string {
   return new Date(time).toLocaleString(LOCALE, {
     day: '2-digit',

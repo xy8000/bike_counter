@@ -7,7 +7,7 @@ describe('TotalBikesCard', () => {
     render(<TotalBikesCard total={1234} />)
 
     expect(screen.getByText('Total bikes (all time)')).toBeInTheDocument()
-    expect(screen.getByText('1.234')).toBeInTheDocument()
+    expect(screen.getByText('1,234')).toBeInTheDocument()
     expect(screen.getByText('bikes')).toBeInTheDocument()
   })
 })

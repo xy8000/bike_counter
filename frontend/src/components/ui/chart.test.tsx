@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import type { ComponentProps, ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import { formatNumber } from '@/lib/format'
 import {
   ChartContainer,
   ChartLegend,
@@ -154,7 +155,8 @@ describe('ChartTooltipContent', () => {
     const payload = tooltipPayload(entry({ value: 1234 }))
     renderInContainer(baseConfig, <ChartTooltipContent active payload={payload} />)
     expect(screen.getAllByText('Desktop')).toHaveLength(2)
-    expect(screen.getByText((1234).toLocaleString())).toBeInTheDocument()
+    // The tooltip formats through the shared locale ("1,234"), not the runner's own.
+    expect(screen.getByText(formatNumber(1234))).toBeInTheDocument()
     const swatch = document.querySelector('[style*="--color-bg"]')
     expect(swatch).not.toBeNull()
   })

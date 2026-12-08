@@ -31,7 +31,7 @@ describe('TimeframeSettingsLabel', () => {
       />,
     )
 
-    expect(screen.getByText('Individual · 02.01.2024 – 31.03.2024')).toBeInTheDocument()
+    expect(screen.getByText('Individual · 02/01/2024 – 31/03/2024')).toBeInTheDocument()
   })
 
   it('renders the fixed-timeframe label', () => {
