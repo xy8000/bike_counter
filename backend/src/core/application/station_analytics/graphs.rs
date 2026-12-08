@@ -7,9 +7,9 @@
 //! windows for an arbitrary selected range touches only this module (and
 //! [`super::metrics`]).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 
 use crate::core::domain::channels::channel::Channel;
@@ -450,15 +450,42 @@ fn zero_fill_buckets(
 /// Every bucket belongs to a single local weekday, so summing them yields
 /// the correct weekday totals regardless of the bucket width (5 minutes,
 /// 1 hour or 1 day). Only weekdays with traffic are returned.
-fn weekday_totals(buckets: &[TimeBucket], tz: Tz) -> Vec<WeekdayTotal> {
+///
+/// Each total carries the number of distinct local dates it summed, so a
+/// rider-facing per-day figure can divide by it (#106). `incomplete_day` (the
+/// `year`/`week` windows end at `now`) is dropped from both the total and the
+/// count, so the half-counted day cannot drag its weekday's mean down — unless
+/// it is that weekday's **only** day in the window, where dropping it would
+/// delete the weekday instead of de-diluting it.
+fn weekday_totals(
+    buckets: &[TimeBucket],
+    tz: Tz,
+    incomplete_day: Option<NaiveDate>,
+) -> Vec<WeekdayTotal> {
     let mut totals = [0i64; 7];
+    let mut days: [BTreeSet<NaiveDate>; 7] = std::array::from_fn(|_| BTreeSet::new());
+    let mut partial = [0i64; 7];
     for bucket in buckets {
-        let weekday = bucket
-            .start
-            .with_timezone(&tz)
-            .weekday()
-            .num_days_from_monday() as usize;
+        let local = bucket.start.with_timezone(&tz);
+        let date = local.date_naive();
+        let weekday = local.weekday().num_days_from_monday() as usize;
+        if Some(date) == incomplete_day {
+            partial[weekday] += bucket.total;
+            continue;
+        }
         totals[weekday] += bucket.total;
+        days[weekday].insert(date);
+    }
+    if let Some(date) = incomplete_day {
+        for weekday in 0..7 {
+            // A weekday whose only occurrence is the running day keeps it: the
+            // week view on its first day would otherwise report no weekday at
+            // all, and there is no multi-day mean to dilute.
+            if days[weekday].is_empty() && partial[weekday] > 0 {
+                totals[weekday] += partial[weekday];
+                days[weekday].insert(date);
+            }
+        }
     }
     totals
         .iter()
@@ -467,14 +494,66 @@ fn weekday_totals(buckets: &[TimeBucket], tz: Tz) -> Vec<WeekdayTotal> {
         .map(|(i, total)| WeekdayTotal {
             weekday: (i + 1) as u8,
             total: *total,
+            days: days[i].len() as u32,
         })
         .collect()
+}
+
+/// The local calendar day a window leaves half counted: the day `to` falls in
+/// when `to` is not the last second of a day (the `year`/`week` windows end at
+/// `now`), and today when the window reaches into today or beyond (a custom
+/// range whose end date is today). Windows ending before today at a local
+/// `23:59:59.999999` (the previous periods, the last 30 complete days) are
+/// complete and return `None`.
+fn incomplete_local_day(to: DateTime<Utc>, now: DateTime<Utc>, tz: Tz) -> Option<NaiveDate> {
+    let local = to.with_timezone(&tz);
+    let today = now.with_timezone(&tz).date_naive();
+    let last_second = 24 * 60 * 60 - 1;
+    let ends_mid_day = local.time().num_seconds_from_midnight() < last_second;
+    let reaches_today = local.date_naive() >= today;
+    (ends_mid_day || reaches_today).then(|| local.date_naive().min(today))
+}
+
+/// The `days` entry of an ISO weekday (1 = Monday .. 7 = Sunday); `0` when the
+/// row carries a weekday outside that range.
+fn weekday_days(days: &[u32; 7], weekday: u8) -> u32 {
+    weekday
+        .checked_sub(1)
+        .and_then(|index| days.get(usize::from(index)))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The number of local calendar days of each ISO weekday the window
+/// `[from, to]` contains — the day count of a radar built from the daily
+/// rollup, which carries no per-day rows (custom ranges with week/month/quarter
+/// buckets). Unlike the bucket-derived radar it cannot drop a half-counted day:
+/// the rollup sum includes it, so the divisor has to include it too.
+fn weekday_occurrences(from: DateTime<Utc>, to: DateTime<Utc>, tz: Tz) -> [u32; 7] {
+    let mut days = [0u32; 7];
+    let mut date = from.with_timezone(&tz).date_naive();
+    let last = to.with_timezone(&tz).date_naive();
+    while date <= last {
+        days[date.weekday().num_days_from_monday() as usize] += 1;
+        match date.succ_opt() {
+            Some(next) => date = next,
+            None => break,
+        }
+    }
+    days
 }
 
 /// Folds per-group weekday totals into an aggregate. Used when the buckets are
 /// wider than a day (custom week/month/quarter ranges) and the weekday radar
 /// must come from raw measurements instead of the bucket series.
-fn fold_weekdays(by_group: &HashMap<uuid::Uuid, Vec<WeekdayTotal>>) -> Vec<WeekdayTotal> {
+///
+/// The rollup rows carry no day count, so the aggregate takes `days` from the
+/// window's weekday occurrences: in a custom range the denominator is every
+/// occurrence the user selected.
+fn fold_weekdays(
+    by_group: &HashMap<uuid::Uuid, Vec<WeekdayTotal>>,
+    days: &[u32; 7],
+) -> Vec<WeekdayTotal> {
     let mut totals: BTreeMap<u8, i64> = BTreeMap::new();
     for weekdays in by_group.values() {
         for weekday in weekdays {
@@ -484,7 +563,11 @@ fn fold_weekdays(by_group: &HashMap<uuid::Uuid, Vec<WeekdayTotal>>) -> Vec<Weekd
     totals
         .into_iter()
         .filter(|(_, total)| *total > 0)
-        .map(|(weekday, total)| WeekdayTotal { weekday, total })
+        .map(|(weekday, total)| WeekdayTotal {
+            weekday,
+            total,
+            days: weekday_days(days, weekday),
+        })
         .collect()
 }
 
@@ -508,7 +591,7 @@ pub(super) fn period_data(
     previous: Option<&Window>,
     timezone: &str,
     tz: Tz,
-    _now: DateTime<Utc>,
+    now: DateTime<Utc>,
     channel_ids: &[ChannelId],
     group_of_channel: &HashMap<uuid::Uuid, uuid::Uuid>,
     group_order: &[uuid::Uuid],
@@ -591,9 +674,17 @@ pub(super) fn period_data(
     // `sum_weekdays_by_channel`, which reads the daily rollup (the window is whole
     // local days), restricted to established groups. A custom range has no
     // previous period, so the previous weekday radar stays empty.
+    //
+    // Every entry also carries the number of local days it aggregates (#106), so
+    // the key-fact box can print a per-day figure. The window of `year`/`week`
+    // ends at `now`; that half-counted local day is left out of both the total
+    // and the day count, so no weekday's mean is dragged down by it.
+    let incomplete_day = incomplete_local_day(current.to, now, tz);
     let wide_buckets = !is_daily_or_finer(current.granularity);
     let mut current_weekday_by_group: HashMap<uuid::Uuid, Vec<WeekdayTotal>> = HashMap::new();
+    let mut occurrences = [0u32; 7];
     if wide_buckets {
+        occurrences = weekday_occurrences(current.from, current.to, tz);
         current_weekday_by_group = weekday_groups_by_channel(
             repository.sum_weekdays_by_channel(
                 current.from,
@@ -604,17 +695,19 @@ pub(super) fn period_data(
             )?,
             &in_established,
             group_of_channel,
+            &occurrences,
         );
     }
     let weekday_radar = if wide_buckets {
-        fold_weekdays(&current_weekday_by_group)
+        fold_weekdays(&current_weekday_by_group, &occurrences)
     } else {
-        weekday_totals(&current_series, tz)
+        weekday_totals(&current_series, tz, incomplete_day)
     };
     let weekday_radar_previous = if wide_buckets {
         Vec::new()
     } else {
-        weekday_totals(&previous_series, tz)
+        // The previous period always ends at a local midnight, never at `now`.
+        weekday_totals(&previous_series, tz, None)
     };
 
     // Per-group hour-of-day totals for the nerd-stats hour radar.
@@ -679,6 +772,7 @@ pub(super) fn period_data(
         custom_range: previous.is_none(),
         current,
         tz,
+        incomplete_day,
     };
     let per_group = group_order
         .iter()
@@ -749,11 +843,14 @@ fn fold_series(rows: &[ChannelBucket]) -> Vec<TimeBucket> {
         .collect()
 }
 
-/// Per-group weekday totals from the per-channel weekday rows.
+/// Per-group weekday totals from the per-channel weekday rows. The rows carry
+/// no day count, so each entry takes its `days` from the window's weekday
+/// occurrences.
 fn weekday_groups_by_channel(
     rows: Vec<ChannelWeekdayTotal>,
     in_established: &impl Fn(uuid::Uuid) -> bool,
     group_of_channel: &HashMap<uuid::Uuid, uuid::Uuid>,
+    days: &[u32; 7],
 ) -> HashMap<uuid::Uuid, Vec<WeekdayTotal>> {
     let mut by_group: HashMap<uuid::Uuid, Vec<WeekdayTotal>> = HashMap::new();
     for row in rows {
@@ -763,6 +860,7 @@ fn weekday_groups_by_channel(
             by_group.entry(group_id).or_default().push(WeekdayTotal {
                 weekday: row.weekday,
                 total: row.total,
+                days: weekday_days(days, row.weekday),
             });
         }
     }
@@ -833,6 +931,10 @@ struct GroupSources<'a> {
     custom_range: bool,
     current: &'a Window,
     tz: Tz,
+    /// The incomplete local day of the current window (see
+    /// [`incomplete_local_day`]) — dropped from the per-group weekday radars
+    /// exactly like from the aggregate one.
+    incomplete_day: Option<NaiveDate>,
 }
 
 impl GroupSources<'_> {
@@ -863,8 +965,8 @@ impl GroupSources<'_> {
             )
         } else {
             (
-                weekday_totals(&current_series, self.tz),
-                weekday_totals(&previous_series, self.tz),
+                weekday_totals(&current_series, self.tz, self.incomplete_day),
+                weekday_totals(&previous_series, self.tz, None),
             )
         };
         Some(GroupGraphData {
@@ -1378,22 +1480,25 @@ mod tests {
 
     #[test]
     fn weekday_totals_sums_by_local_weekday_and_omits_quiet_weekdays() {
-        // Jan 8 2024 is a Monday, Jan 12 2024 is a Friday (in Berlin).
+        // Jan 8 2024 is a Monday, Jan 12 2024 is a Friday (in Berlin). Both
+        // weekdays contribute one local day each, whatever the bucket width.
         let buckets = vec![
             bucket(utc(2024, 1, 8, 0, 0, 0), 10),
             bucket(utc(2024, 1, 8, 1, 0, 0), 5),
             bucket(utc(2024, 1, 12, 0, 0, 0), 7),
         ];
         assert_eq!(
-            weekday_totals(&buckets, berlin()),
+            weekday_totals(&buckets, berlin(), None),
             vec![
                 WeekdayTotal {
                     weekday: 1,
-                    total: 15
+                    total: 15,
+                    days: 1,
                 },
                 WeekdayTotal {
                     weekday: 5,
-                    total: 7
+                    total: 7,
+                    days: 1,
                 },
             ]
         );
@@ -1401,7 +1506,143 @@ mod tests {
 
     #[test]
     fn weekday_totals_empty_series_is_empty() {
-        assert_eq!(weekday_totals(&[], berlin()), Vec::new());
+        assert_eq!(weekday_totals(&[], berlin(), None), Vec::new());
+    }
+
+    #[test]
+    fn weekday_radar_reports_the_mean_per_occurrence_not_the_sum() {
+        // Two Wednesdays (2024-01-03 and 2024-01-10, Berlin) with 100 and 20
+        // bikes. The key-fact box prints this figure as `bikes` for a single
+        // weekday, so it must be the per-day mean (60), never the sum over
+        // both Wednesdays (120) — and the radar keeps the sum (#106).
+        let buckets = vec![
+            bucket(utc(2024, 1, 3, 12, 0, 0), 100),
+            bucket(utc(2024, 1, 10, 12, 0, 0), 20),
+        ];
+        let radar = weekday_totals(&buckets, berlin(), None);
+        let wednesday = radar.iter().find(|w| w.weekday == 3).unwrap();
+        assert_eq!(
+            *wednesday,
+            WeekdayTotal {
+                weekday: 3,
+                total: 120,
+                days: 2,
+            }
+        );
+        assert_eq!(
+            wednesday.total / i64::from(wednesday.days),
+            60,
+            "a box labelled `bikes` for one weekday must print bikes per Wednesday"
+        );
+    }
+
+    #[test]
+    fn weekday_totals_drops_the_incomplete_local_day_from_sum_and_count() {
+        // The `year`/`week` windows end at `now`: a half-counted local day must
+        // not enter either the total or the divisor, or the weekday's mean is
+        // understated.
+        let buckets = vec![
+            bucket(utc(2024, 1, 3, 12, 0, 0), 100),
+            bucket(utc(2024, 1, 10, 12, 0, 0), 20),
+        ];
+        let radar = weekday_totals(
+            &buckets,
+            berlin(),
+            Some(NaiveDate::from_ymd_opt(2024, 1, 10).unwrap()),
+        );
+        assert_eq!(
+            radar,
+            vec![WeekdayTotal {
+                weekday: 3,
+                total: 100,
+                days: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn weekday_totals_keeps_the_running_day_when_it_is_a_weekdays_only_one() {
+        // The week view on its first day: Monday 100 is complete, Tuesday is
+        // the running day. Dropping Tuesday would report no Tuesday at all,
+        // and with a single occurrence there is no mean to dilute.
+        let buckets = vec![
+            bucket(utc(2024, 1, 8, 12, 0, 0), 100),
+            bucket(utc(2024, 1, 9, 12, 0, 0), 20),
+        ];
+        assert_eq!(
+            weekday_totals(
+                &buckets,
+                berlin(),
+                Some(NaiveDate::from_ymd_opt(2024, 1, 9).unwrap())
+            ),
+            vec![
+                WeekdayTotal {
+                    weekday: 1,
+                    total: 100,
+                    days: 1,
+                },
+                WeekdayTotal {
+                    weekday: 2,
+                    total: 20,
+                    days: 1,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn weekday_occurrences_counts_the_windows_calendar_days() {
+        // Berlin, 2024-01-01 (Mon) .. 2024-01-15 (Mon) inclusive: three
+        // Mondays and two Wednesdays.
+        let days = weekday_occurrences(
+            utc(2024, 1, 1, 0, 0, 0),
+            utc(2024, 1, 15, 0, 0, 0),
+            berlin(),
+        );
+        assert_eq!(days[0], 3, "Mondays");
+        assert_eq!(days[2], 2, "Wednesdays");
+        assert_eq!(days.iter().sum::<u32>(), 15);
+    }
+
+    #[test]
+    fn incomplete_local_day_marks_only_a_half_counted_last_day() {
+        // The year/week window ends at `now` (2024-01-11 12:00 Berlin).
+        assert_eq!(
+            incomplete_local_day(
+                utc(2024, 1, 11, 11, 0, 0),
+                utc(2024, 1, 11, 11, 0, 0),
+                berlin()
+            ),
+            Some(NaiveDate::from_ymd_opt(2024, 1, 11).unwrap())
+        );
+        // A window that ends at the last second of a past day is complete (the
+        // last 30 complete days, every previous period).
+        assert_eq!(
+            incomplete_local_day(
+                utc(2024, 1, 10, 22, 59, 59) + Duration::microseconds(999_999),
+                utc(2024, 1, 11, 11, 0, 0),
+                berlin()
+            ),
+            None
+        );
+        // A custom range whose end date is today still leaves today half counted.
+        assert_eq!(
+            incomplete_local_day(
+                utc(2024, 1, 11, 22, 59, 59) + Duration::microseconds(999_999),
+                utc(2024, 1, 11, 11, 0, 0),
+                berlin()
+            ),
+            Some(NaiveDate::from_ymd_opt(2024, 1, 11).unwrap())
+        );
+        // A custom range entirely in the past is complete.
+        assert_eq!(
+            incomplete_local_day(
+                utc(2023, 6, 30, 21, 59, 59) + Duration::microseconds(999_999),
+                utc(2024, 1, 11, 11, 0, 0),
+                berlin()
+            ),
+            None
+        );
     }
 
     #[test]
@@ -1413,10 +1654,12 @@ mod tests {
                 WeekdayTotal {
                     weekday: 1,
                     total: 10,
+                    days: 0,
                 },
                 WeekdayTotal {
                     weekday: 5,
                     total: 7,
+                    days: 0,
                 },
             ],
         );
@@ -1426,27 +1669,37 @@ mod tests {
                 WeekdayTotal {
                     weekday: 1,
                     total: 3,
+                    days: 0,
                 },
                 WeekdayTotal {
                     weekday: 3,
                     total: 2,
+                    days: 0,
                 },
             ],
         );
+        // The day count comes from the window, not from the rollup rows.
+        let mut days = [0u32; 7];
+        days[0] = 4;
+        days[2] = 4;
+        days[4] = 4;
         assert_eq!(
-            fold_weekdays(&by_group),
+            fold_weekdays(&by_group, &days),
             vec![
                 WeekdayTotal {
                     weekday: 1,
-                    total: 13
+                    total: 13,
+                    days: 4,
                 },
                 WeekdayTotal {
                     weekday: 3,
-                    total: 2
+                    total: 2,
+                    days: 4,
                 },
                 WeekdayTotal {
                     weekday: 5,
-                    total: 7
+                    total: 7,
+                    days: 4,
                 },
             ]
         );
@@ -1454,6 +1707,6 @@ mod tests {
 
     #[test]
     fn fold_weekdays_empty_input_is_empty() {
-        assert_eq!(fold_weekdays(&HashMap::new()), Vec::new());
+        assert_eq!(fold_weekdays(&HashMap::new(), &[0u32; 7]), Vec::new());
     }
 }

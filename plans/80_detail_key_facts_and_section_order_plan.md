@@ -63,8 +63,14 @@ elsewhere, and the Bike-Trends settings illustration uses the colloquial phrase
   the data can express. The value shows the busiest day's date, with the bike
   count as a detail line.
 - "Busiest hour" / "Busiest weekday" read the backend's `hourly` and
-  `weekday_radar` arrays (already raw-measurement aggregates, so they stay
-  correct for every timeframe). The hour is formatted as a locale `HH:00`
+  `weekday_radar` arrays. Both are per-*window* aggregates, not per-day figures:
+  `hourly` sums one clock hour across every day of the window, and
+  `weekday_radar` sums every occurrence of a weekday (48 Wednesdays for the
+  current year) — reading either as "bikes on that day" overstated the figure by
+  the number of occurrences (the defect fixed in #106/plan 202). The busiest
+  weekday now divides by the payload's per-weekday `days` count and prints
+  `649 bikes/day · 48 Wednesdays`; `hourly` still needs the same treatment. The
+  hour is formatted as a locale `HH:00`
   value, the weekday as a locale weekday name, and each carries the matching
   bike count as a small detail line.
 - The hint lives inside [`MonthlyBarChart`](../frontend/src/features/stationDetail/MonthlyBarChart.tsx:103)

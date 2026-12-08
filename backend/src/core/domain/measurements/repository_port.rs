@@ -23,11 +23,19 @@ pub struct ChannelBucket {
     pub total: i64,
 }
 
-/// Total per ISO weekday (1 = Monday .. 7 = Sunday) over a window.
+/// Total per ISO weekday (1 = Monday .. 7 = Sunday) over a window, with the
+/// number of that weekday's local days the total aggregates.
+///
+/// `total` is a **sum over every occurrence** of the weekday in the window —
+/// the radar chart's documented semantics — so a rider-facing per-day figure
+/// needs `days` as its denominator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WeekdayTotal {
     pub weekday: u8,
     pub total: i64,
+    /// The weekday's local days the total aggregates (`0` when the aggregation
+    /// cannot count them, e.g. a rollup row that carries no per-day detail).
+    pub days: u32,
 }
 
 /// Total per local hour of day (0 = midnight .. 23 = 23:00) over a window.

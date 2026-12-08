@@ -29,9 +29,16 @@ export interface TimeBucket {
 }
 
 /// One weekday aggregate (ISO 1 = Monday .. 7 = Sunday).
+///
+/// `total` is the sum over **every** occurrence of that weekday in the window
+/// (the Weekdays radar's documented semantics). `days` is how many of the
+/// weekday's local days that sum aggregated, so `total / days` is the per-day
+/// figure the key facts print. Absent in payloads served before #106 — the
+/// key facts then fall back to labelling the value as a ranged total.
 export interface WeekdayTotal {
   weekday: number
   total: number
+  days?: number
 }
 
 /// One hour-of-day aggregate (local 0 = midnight .. 23 = 23:00).

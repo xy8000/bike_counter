@@ -63,14 +63,52 @@ function busiestHour(hourly: HourTotal[]): { hour: number; total: number } | nul
   return peak && peak.total > 0 ? { hour: peak.hour, total: peak.total } : null
 }
 
-/// The peak weekday total (ISO 1 = Monday .. 7 = Sunday); `null` when there is
-/// no traffic at all.
-function busiestWeekday(weekday_radar: WeekdayTotal[]): { weekday: number; total: number } | null {
-  const peak = weekday_radar.reduce<WeekdayTotal | null>(
-    (best, entry) => (best === null || entry.total > best.total ? entry : best),
-    null,
-  )
-  return peak && peak.total > 0 ? { weekday: peak.weekday, total: peak.total } : null
+/// English weekday names for the day count behind the per-day figure (`2
+/// Wednesdays`). The weekday value itself renders in `LOCALE`; the count stays
+/// in the label language, like every other string on the card.
+const WEEKDAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+
+/// The label of a day count: `1 Wednesday`, `48 Wednesdays`.
+function dayCountLabel(weekday: number, days: number): string {
+  const name = WEEKDAY_NAMES[weekday - 1]
+  if (name === undefined) return days === 1 ? 'day' : 'days'
+  return days === 1 ? name : `${name}s`
+}
+
+/// The mean bikes per occurrence of one weekday, rounded to the nearest bike.
+/// `null` when the payload carries no day count (a payload served before #106):
+/// `total / unknown` must never be presented as a per-day figure.
+function meanPerDay(entry: WeekdayTotal): number | null {
+  const days = entry.days ?? 0
+  return days > 0 ? Math.round(entry.total / days) : null
+}
+
+/// The peak weekday (ISO 1 = Monday .. 7 = Sunday); `null` when there is no
+/// traffic at all.
+///
+/// `weekday_radar.total` is a sum over **every** occurrence of that weekday in
+/// the window, so ranking by the raw total would compare e.g. 48 Wednesdays
+/// against 49 Mondays. The peak is taken on the per-day figure whenever the
+/// payload supplies the divisor, and the fact prints that same figure.
+function busiestWeekday(weekday_radar: WeekdayTotal[]): {
+  weekday: number
+  total: number
+  mean: number | null
+  days: number | null
+} | null {
+  let best: { entry: WeekdayTotal; perDay: number } | null = null
+  for (const entry of weekday_radar) {
+    if (entry.total <= 0) continue
+    const perDay = meanPerDay(entry) ?? entry.total
+    if (best === null || perDay > best.perDay) best = { entry, perDay }
+  }
+  if (best === null) return null
+  return {
+    weekday: best.entry.weekday,
+    total: best.entry.total,
+    mean: meanPerDay(best.entry),
+    days: best.entry.days ?? null,
+  }
 }
 
 /// Formats a 0-23 hour as a locale `HH:00` value.
@@ -126,11 +164,22 @@ export function computeKeyFacts(period: KeyFactsInput): KeyFact[] {
 
   const peakWeekday = busiestWeekday(period.weekday_radar)
   if (peakWeekday) {
+    // `total` sums every occurrence of that weekday, so printing it as a bare
+    // bike count claims a single day (#106). With the payload's day count the
+    // box shows the honest per-day figure and names its divisor; without one
+    // it falls back to labelling the value as a ranged total.
+    const perDay =
+      peakWeekday.mean === null
+        ? null
+        : `${formatNumber(peakWeekday.mean)} bikes/day · ${peakWeekday.days} ${dayCountLabel(
+            peakWeekday.weekday,
+            peakWeekday.days ?? 1,
+          )}`
     facts.push({
       key: 'busiest_weekday',
-      label: 'Busiest weekday',
+      label: perDay === null ? 'Busiest weekday' : 'Busiest weekday (average)',
       value: weekdayLabel(peakWeekday.weekday),
-      detail: `${formatNumber(peakWeekday.total)} bikes`,
+      detail: perDay ?? `${formatNumber(peakWeekday.total)} bikes in range`,
     })
   }
 

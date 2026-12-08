@@ -6,7 +6,11 @@ import type { HourTotal, TimeBucket, WeekdayTotal } from './types'
 
 const bucket = (start: string, total: number): TimeBucket => ({ start, total })
 const hour = (hour: number, total: number): HourTotal => ({ hour, total })
-const weekday = (weekday: number, total: number): WeekdayTotal => ({ weekday, total })
+const weekday = (weekday: number, total: number, days?: number): WeekdayTotal => ({
+  weekday,
+  total,
+  ...(days === undefined ? {} : { days }),
+})
 
 describe('computeKeyFacts', () => {
   it('returns no facts when there is no traffic at all', () => {
@@ -47,10 +51,46 @@ describe('computeKeyFacts', () => {
     expect(peakHour?.detail).toBe(`${formatNumber(12)} bikes`)
     expect(peakHour?.value.length).toBeGreaterThan(0)
 
+    // No day count in the payload: the value is a ranged total and the label
+    // says so instead of claiming a single day.
     const peakWeekday = facts.find((fact) => fact.key === 'busiest_weekday')
     expect(peakWeekday?.label).toBe('Busiest weekday')
-    expect(peakWeekday?.detail).toBe(`${formatNumber(30)} bikes`)
+    expect(peakWeekday?.detail).toBe(`${formatNumber(30)} bikes in range`)
     expect(peakWeekday?.value.length).toBeGreaterThan(0)
+  })
+
+  it('prints the mean per occurrence when the payload carries the day count', () => {
+    // Two Wednesdays, 100 + 20 bikes (#106): the box must read 60 bikes per
+    // Wednesday, never the 120 sum over both — and must name its divisor.
+    const facts = computeKeyFacts({
+      current: [bucket('2024-01-01T12:00:00.000Z', 10)],
+      hourly: [],
+      weekday_radar: [{ weekday: 3, total: 120, days: 2 }],
+    })
+
+    const peakWeekday = facts.find((fact) => fact.key === 'busiest_weekday')
+    expect(peakWeekday?.label).toBe('Busiest weekday (average)')
+    expect(peakWeekday?.value).toBe('Mittwoch')
+    expect(peakWeekday?.detail).toBe(`${formatNumber(60)} bikes/day · 2 Wednesdays`)
+    expect(peakWeekday?.detail).not.toContain(formatNumber(120))
+  })
+
+  it('ranks weekdays by the per-day figure, not by the multi-day sum', () => {
+    // Monday's 200 bikes over a whole year lose to Wednesday's 120 over two
+    // days: the label asks which weekday carries the most traffic, not which
+    // sum is largest.
+    const facts = computeKeyFacts({
+      current: [bucket('2024-01-01T12:00:00.000Z', 10)],
+      hourly: [],
+      weekday_radar: [
+        { weekday: 1, total: 200, days: 48 },
+        { weekday: 3, total: 120, days: 2 },
+      ],
+    })
+
+    const peakWeekday = facts.find((fact) => fact.key === 'busiest_weekday')
+    expect(peakWeekday?.value).toBe('Mittwoch')
+    expect(peakWeekday?.detail).toBe(`${formatNumber(60)} bikes/day · 2 Wednesdays`)
   })
 
   it('keeps the first entry when values tie', () => {
@@ -66,7 +106,7 @@ describe('computeKeyFacts', () => {
     expect(peakHour?.value).toContain('6')
 
     const peakWeekday = facts.find((fact) => fact.key === 'busiest_weekday')
-    expect(peakWeekday?.detail).toBe(`${formatNumber(7)} bikes`)
+    expect(peakWeekday?.detail).toBe(`${formatNumber(7)} bikes in range`)
   })
 
   it('skips the hour/weekday facts when those inputs are empty or all-zero', () => {
