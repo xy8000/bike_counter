@@ -6,6 +6,7 @@ import {
   type ChartConfig,
 } from '@/components/ui/chart'
 import { cn } from '@/lib/utils'
+import { formatWeekday } from '../../lib/format'
 import type { WeekdayTotal } from './types'
 import { ChartEmptyState } from './ChartEmptyState'
 import { ChartLimitNotice } from './ChartLimitNotice'
@@ -16,16 +17,6 @@ export interface RadarSeries {
   label: string
   data: WeekdayTotal[]
 }
-
-const WEEKDAY_LABELS = [
-  'Monday',
-  'Tuesday',
-  'Wednesday',
-  'Thursday',
-  'Friday',
-  'Saturday',
-  'Sunday',
-]
 
 /// Radar over the seven weekdays (ISO 1 = Monday). One radar per series: for the
 /// aggregate that is a single "Bikes" series, for the detailed stats one per
@@ -55,10 +46,10 @@ export function WeekdayRadar({
     )
   }
 
-  const rows = WEEKDAY_LABELS.map((label, i) => {
-    const row: Record<string, string | number> = { weekday: label }
+  const rows = Array.from({ length: 7 }, (_, index) => {
+    const row: Record<string, string | number> = { weekday: formatWeekday(index + 1) }
     for (const { key, data } of series) {
-      row[key] = data.find((day) => day.weekday === i + 1)?.total ?? 0
+      row[key] = data.find((day) => day.weekday === index + 1)?.total ?? 0
     }
     return row
   })

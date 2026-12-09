@@ -24,7 +24,7 @@ function timeAxis(unit: TimeUnit): (time: number) => string {
   }
 }
 
-/// Axis label for sub-day buckets spanning several days: `dd.MM., HH:mm`. A bare
+/// Axis label for sub-day buckets spanning several days: `dd/MM, HH:mm`. A bare
 /// `HH:mm` repeats on every day (all ticks collapse to `00:00`), so the day is
 /// prepended once a window crosses more than one day.
 function dayTimeAxis(time: number): string {
@@ -34,8 +34,8 @@ function dayTimeAxis(time: number): string {
   return `${day}, ${timeOfDay}`
 }
 
-/// Axis label with a 2-digit year (`dd.MM.yy`), used when day/week-granularity
-/// buckets can cross a year boundary and a bare `dd.MM.` would be ambiguous.
+/// Axis label with a 2-digit year (`dd/MM/yy`), used when day/week-granularity
+/// buckets can cross a year boundary and a bare `dd/MM` would be ambiguous.
 function dayYearAxis(time: number): string {
   return new Date(time).toLocaleDateString(LOCALE, {
     day: '2-digit',
@@ -61,9 +61,9 @@ function dedupe(axis: (time: number) => string): (time: number) => string {
 /// Axis label for the overlapped week chart: the aligned domain is anchored on a
 /// Monday, so a short weekday name marks each day. Sub-day buckets (15-minute /
 /// 30-minute / hourly) append the local time — a bare weekday name would repeat
-/// (e.g. `Mo Mo Mo Mo`) when Recharts emits several ticks per day — while day
+/// (e.g. `Mon Mon Mon Mon`) when Recharts emits several ticks per day — while day
 /// buckets use the date-only [`weekdayDayAxis`] instead (a daily source must not
-/// render `Mo 00:00`).
+/// render `Mon 00:00`).
 function weekdayAxis(time: number): string {
   const date = new Date(time)
   const weekday = date.toLocaleDateString(LOCALE, { weekday: 'short' })
@@ -105,7 +105,7 @@ export interface TimeframeConfig {
   currentLabel: string
   previousLabel: string
   axis: (time: number) => string
-  /** True when this view's x-axis labels are long and dense (e.g. `dd.MM.,
+  /** True when this view's x-axis labels are long and dense (e.g. `dd/MM,
    *  HH:mm` across 30 days), so the chart rotates the ticks -45° to fit. */
   axisRotate?: boolean
   tooltip: (time: number) => string
@@ -249,7 +249,7 @@ export function dateToInput(date: Date): string {
   return `${year}-${month}-${day}`
 }
 
-/// Axis labels for week-aligned buckets: `dd.MM`.
+/// Axis labels for week-aligned buckets: `dd/MM`.
 const weekAxis = timeAxis('day')
 
 /// Axis label for calendar-month buckets: `MMM yyyy`.
@@ -393,7 +393,7 @@ function fixedAxis(
   switch (timeframe) {
     case 'week':
       // A single overlapped week keeps its weekday (+time) axis at every
-      // resolution: sub-day buckets show `Mo HH:mm`, day buckets just `Mo`.
+      // resolution: sub-day buckets show `Mon HH:mm`, day buckets just `Mon`.
       return subDay ? weekdayAxis : weekdayDayAxis
     case 'year':
       // Month buckets land on one label per month; day/week buckets fall many
@@ -406,18 +406,18 @@ function fixedAxis(
     case 'last_30_days':
       // Hourly buckets across 30 days repeat `HH:mm` daily (after tick thinning
       // every visible tick lands on a day's `00:00`); prepend the day so every
-      // label is unique. Day/week buckets stay on `dd.MM.`.
+      // label is unique. Day/week buckets stay on `dd/MM`.
       return subDay ? dayTimeAxis : timeAxis('day')
   }
 }
 
 /// Whether a fixed timeframe's axis at a resolution emits long, dense labels
-/// (e.g. `dd.MM., HH:mm` on every hour of the 30-day view) that need a -45°
-/// rotation to stay readable. Short labels (`HH:mm`, `dd.MM.`, month names)
+/// (e.g. `dd/MM, HH:mm` on every hour of the 30-day view) that need a -45°
+/// rotation to stay readable. Short labels (`HH:mm`, `dd/MM`, month names)
 /// stay horizontal.
 function fixedAxisRotate(timeframe: FixedTimeframe, granularity: GranularityKey): boolean {
   if (timeframe === 'week') {
-    // 30-minute / 1-hour buckets over seven days carry long `Mo HH:mm` labels.
+    // 30-minute / 1-hour buckets over seven days carry long `Mon HH:mm` labels.
     return granularity === '30m' || granularity === 'hour'
   }
   return timeframe === 'last_30_days' && granularity === 'hour'
@@ -456,7 +456,7 @@ export function customTimeframeConfig(
   const days = (toDate.getTime() + 86_400_000 - fromDate.getTime()) / 86_400_000
   const crossesYear = fromDate.getFullYear() !== toDate.getFullYear()
   // Sub-day buckets repeat `HH:mm` every day once a range spans several days;
-  // `dd.MM.` day/week buckets become dense and ambiguous once they cross a year.
+  // `dd/MM` day/week buckets become dense and ambiguous once they cross a year.
   let axis: TimeframeConfig['axis']
   if (subDay) {
     axis = days > 2 ? dayTimeAxis : timeAxis('hour')
@@ -469,7 +469,7 @@ export function customTimeframeConfig(
   } else {
     axis = weekAxis
   }
-  // Sub-day labels with a day prefix and cross-year `dd.MM.yy` labels are long
+  // Sub-day labels with a day prefix and cross-year `dd/MM/yy` labels are long
   // enough to need a -45° rotation on a dense axis.
   const axisRotate = subDay ? days > 2 : granularity !== 'month' && granularity !== 'quarter'
   return {

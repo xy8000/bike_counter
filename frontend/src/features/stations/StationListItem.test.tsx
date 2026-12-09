@@ -54,8 +54,8 @@ describe('StationListItem', () => {
     expect(screen.getByText('Alpha Platz')).toBeInTheDocument()
     expect(screen.getByText('Central transport hub')).toBeInTheDocument()
     expect(screen.getByText('3 channels')).toBeInTheDocument()
-    // de-DE formatting turns 1234 into "1.234"
-    expect(screen.getByText('1.234')).toBeInTheDocument()
+    // The shared en-GB formatter turns 1234 into "1,234".
+    expect(screen.getByText('1,234')).toBeInTheDocument()
     expect(screen.getByText(/bikes \/ last day/)).toBeInTheDocument()
 
     const image = container.querySelector('img')

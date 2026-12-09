@@ -102,6 +102,13 @@ describe('week axis for a day bucket', () => {
     expect(label).toContain(':')
   })
 
+  it('labels the aligned weekday with the English short name', () => {
+    const cfg = fixedTimeframeConfig('week', 'day')
+    // Monday 2024-01-08. The de-DE locale rendered "Mo."; the English form is a
+    // bare "Mon", which is the shape the e2e tick assertion pins.
+    expect(cfg.axis(new Date(2024, 0, 8, 0, 0).getTime())).toBe('Mon')
+  })
+
   it('labels the week chart as 1-day buckets for a day bucket', () => {
     expect(fixedTimeframeConfig('week', 'day').subtitle).toBe('1-day buckets')
   })

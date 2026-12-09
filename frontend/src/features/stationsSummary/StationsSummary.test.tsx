@@ -266,7 +266,7 @@ describe('StationsSummary', () => {
 
     // Overview card: the all-time counter + metric boxes.
     expect(await screen.findByText('Total bikes (all time)')).toBeInTheDocument()
-    expect(screen.getByText('1.234')).toBeInTheDocument()
+    expect(screen.getByText('1,234')).toBeInTheDocument()
     expect(screen.getByText('Last 24 hours')).toBeInTheDocument()
     expect(screen.getByText('Last 7 days')).toBeInTheDocument()
 

@@ -59,13 +59,13 @@ async function expectAxisTickForms(
   expect(labels.filter((label) => !isExpected(label))).toEqual([])
 }
 
-/// A tick of the week chart with day buckets: a bare weekday (`Mo`, `Mo.` in
-/// de-DE). The hourly form (`Mo 00:00`) and a calendar date (`30.11.`) both fail
-/// this — that is the regression #70 fixed, so the assertion pins the form.
-const isWeekdayTick = (label: string) => /^[A-Za-zÄÖÜäöüß]{2,3}\.?$/.test(label)
-/// A tick for day buckets outside the week view: `dd.MM.` and nothing else. The
-/// hourly form would render `dd.MM. HH:mm` and fail.
-const isDateTick = (label: string) => /^\d{1,2}\.\d{2}\.?$/.test(label)
+/// A tick of the week chart with day buckets: a bare English weekday (`Mon`,
+/// `Tue`, …). The hourly form (`Mon 00:00`) and a calendar date (`30/11`) both
+/// fail this — that is the regression #70 fixed, so the assertion pins the form.
+const isWeekdayTick = (label: string) => /^[A-Za-z]{3}$/.test(label)
+/// A tick for day buckets outside the week view: `dd/MM` and nothing else. The
+/// hourly form would render `dd/MM, HH:mm` and fail.
+const isDateTick = (label: string) => /^\d{2}\/\d{2}$/.test(label)
 
 function bboxQuery(bounds: {
   min_lat: number
@@ -159,7 +159,7 @@ test('a daily-only station derives 1-day buckets for "This week" with weekday la
   await expectPlainDayLabel(page)
   await expect(statsSection(page).getByText(/source provides/)).toHaveCount(0)
 
-  // Week view: one aligned weekday per day, never the hourly `Mo 00:00`.
+  // Week view: one aligned weekday per day, never the hourly `Mon 00:00`.
   await expectAxisTickForms(page, isWeekdayTick)
 
   // The 30-day window holds the whole seeded month of daily values, so the axis

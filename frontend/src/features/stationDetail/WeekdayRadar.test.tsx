@@ -45,7 +45,10 @@ describe('WeekdayRadar', () => {
       data: Record<string, string | number>[]
     }
     expect(props.data).toHaveLength(7)
-    // Index 0 is Monday (weekday 1).
+    // Index 0 is Monday (weekday 1); the axis names come from the shared
+    // formatter, so they are English weekdays.
+    expect(props.data[0].weekday).toBe('Monday')
+    expect(props.data[6].weekday).toBe('Sunday')
     expect(props.data[0].bikes).toBe(10)
     // Missing/unspecified weekdays fall back to 0 (index 1 = Tuesday).
     expect(props.data[1].bikes).toBe(0)

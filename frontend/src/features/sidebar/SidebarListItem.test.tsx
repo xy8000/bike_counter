@@ -44,8 +44,8 @@ describe('SidebarListItem', () => {
     renderItem({ stats: { station_id: '1', channel_count: 2, bikes_last_day: 1500 } })
 
     expect(screen.getByText('2 channels')).toBeInTheDocument()
-    // de-DE formatting turns 1500 into "1.500"
-    expect(screen.getByText('1.500')).toBeInTheDocument()
+    // The shared en-GB formatter turns 1500 into "1,500".
+    expect(screen.getByText('1,500')).toBeInTheDocument()
     expect(screen.getByText(/bikes \/ last day/)).toBeInTheDocument()
   })
 

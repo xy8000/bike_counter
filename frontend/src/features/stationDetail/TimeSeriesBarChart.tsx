@@ -59,7 +59,7 @@ export function TimeSeriesBarChart({
 }: Readonly<{
   series: BarSeries[]
   xFormatter: (time: number) => string
-  /** True when the view's x-axis labels are long (e.g. `dd.MM., HH:mm` across 30
+  /** True when the view's x-axis labels are long (e.g. `dd/MM, HH:mm` across 30
    *  days), so they are rotated -45° and given more room on a dense axis. */
   axisRotate?: boolean
   tooltipFormatter?: (time: number) => string
