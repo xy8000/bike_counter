@@ -387,7 +387,13 @@ impl MeasurementRepository for MemoryMeasurementRepository {
         }
         Ok(map
             .into_iter()
-            .map(|(weekday, total)| WeekdayTotal { weekday, total })
+            // The repository never counts the radar's days; the graphs layer
+            // derives them (see `weekday_totals` / `weekday_occurrences`).
+            .map(|(weekday, total)| WeekdayTotal {
+                weekday,
+                total,
+                days: 0,
+            })
             .collect())
     }
 
@@ -1538,6 +1544,22 @@ fn detail_weekday_radar_aggregates_over_last_30_days() {
     assert_eq!(by_weekday[&4], 30, "Thursday");
     assert_eq!(by_weekday[&5], 10, "Friday");
     assert_eq!(radar.len(), 4, "only weekdays with data");
+
+    // #106: the radar keeps the sum, but every entry names how many local days
+    // it aggregates, so a rider-facing figure can divide by it. Two Wednesdays
+    // carry the 120 above — the key-fact box prints 60 bikes per Wednesday.
+    let by_days: HashMap<_, _> = radar.iter().map(|w| (w.weekday, w.days)).collect();
+    assert_eq!(by_days[&3], 2, "two Wednesdays contributed to the 120");
+    assert_eq!(by_days[&1], 1, "one Monday");
+    assert_eq!(by_days[&4], 1, "one Thursday");
+    assert_eq!(by_days[&5], 1, "one Friday");
+    let busiest = radar.iter().max_by_key(|w| w.total).unwrap();
+    assert_eq!(busiest.weekday, 3);
+    assert_eq!(
+        busiest.total / i64::from(busiest.days),
+        60,
+        "the busiest weekday is 60 bikes per Wednesday, not the 120 sum"
+    );
 }
 
 #[test]

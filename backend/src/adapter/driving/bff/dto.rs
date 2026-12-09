@@ -589,8 +589,14 @@ pub struct WeekdayTotalDto {
     /// ISO weekday (1 = Monday .. 7 = Sunday).
     #[schema(example = 1)]
     pub weekday: u8,
+    /// Sum over **every** occurrence of that weekday in the window.
     #[schema(example = 1420)]
     pub total: i64,
+    /// Number of that weekday's local days `total` aggregates, i.e. the
+    /// denominator of a per-day figure (`total / days`). Added for #106; `0`
+    /// only if an aggregation cannot count its days.
+    #[schema(example = 48)]
+    pub days: u32,
 }
 
 /// One hour-of-day aggregate (local 0 = midnight .. 23 = 23:00).
@@ -722,6 +728,7 @@ fn weekdays(weekdays: Vec<WeekdayTotal>) -> Vec<WeekdayTotalDto> {
         .map(|weekday| WeekdayTotalDto {
             weekday: weekday.weekday,
             total: weekday.total,
+            days: weekday.days,
         })
         .collect()
 }

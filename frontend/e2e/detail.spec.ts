@@ -122,7 +122,10 @@ test('the detailed statistics section shows key facts for the selected timeframe
   await expect(statsSection.getByText('Total bikes in selection', { exact: true })).toBeVisible()
   await expect(statsSection.getByText('Busiest day in range', { exact: true })).toBeVisible()
   await expect(statsSection.getByText('Busiest hour', { exact: true })).toBeVisible()
-  await expect(statsSection.getByText('Busiest weekday', { exact: true })).toBeVisible()
+  await expect(statsSection.getByText('Busiest weekday (average)', { exact: true })).toBeVisible()
+  // The weekday figure is a per-day mean with its divisor (#106) — `649
+  // bikes/day · 48 Wednesdays` — never the multi-occurrence sum.
+  await expect(statsSection.getByText(/[0-9.]+ bikes\/day · [0-9]+ \w+days?/)).toBeVisible()
 })
 
 test('the bikes-per-month chart is the last section and shows the settings hint', async ({

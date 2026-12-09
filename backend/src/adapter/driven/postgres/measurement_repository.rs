@@ -227,6 +227,10 @@ impl PostgresMeasurementRepository {
             .map(|row| WeekdayTotal {
                 weekday: row.get::<_, i32>(0) as u8,
                 total: row.get(1),
+                // This aggregate only feeds the raw-vs-rollup parity test, which
+                // compares totals; the radar's day count is derived above the
+                // repository (see `weekday_totals` / `weekday_occurrences`).
+                days: 0,
             })
             .collect())
     }
@@ -882,6 +886,8 @@ impl MeasurementRepository for PostgresMeasurementRepository {
             weekdays.push(WeekdayTotal {
                 weekday: row.get::<_, i32>(0) as u8,
                 total: row.get(1),
+                // See the raw path: the parity test compares totals only.
+                days: 0,
             });
         }
         Ok(weekdays)
